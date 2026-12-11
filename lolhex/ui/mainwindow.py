@@ -637,6 +637,11 @@ class MainWindow(QMainWindow):
         theme.mark(self.about_data, muted=True)
         self.about_data.setWordWrap(True)
         cv.addWidget(self.about_data)
+        self.btn_export = QPushButton("导出日志")
+        self.btn_export.setMinimumWidth(120)
+        self.btn_export.setMinimumHeight(32)
+        self.btn_export.setToolTip("把最近的运行日志、系统信息和自动截图打包为本地 zip 文件（不上传），方便反馈 Bug")
+        self.btn_export.clicked.connect(self._open_export_dialog)
         self.btn_check = QPushButton("检查更新")
         self.btn_check.setMinimumWidth(120)
         self.btn_check.setMinimumHeight(32)
@@ -652,6 +657,7 @@ class MainWindow(QMainWindow):
         side = QVBoxLayout()
         side.setSpacing(4)
         side.addStretch(1)
+        side.addWidget(self.btn_export)
         side.addWidget(self.btn_check)
         side.addWidget(self.save_hint)
         side.addStretch(1)
@@ -1269,6 +1275,11 @@ class MainWindow(QMainWindow):
             return
         hint.setText(_saved_html())
         self._saved_timer.start(2000)
+
+    def _open_export_dialog(self) -> None:
+        from .diagdialog import DiagExportDialog
+        dlg = DiagExportDialog(self.engine.settings, parent=self)
+        dlg.exec()
 
     def _recalibrate(self):
         self.engine.reset_calibration()
