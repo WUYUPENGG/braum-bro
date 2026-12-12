@@ -164,3 +164,21 @@ def test_long_data_status_does_not_push_update_off_the_right_edge(mw):
     settle()
     assert mw.centralWidget().horizontalScrollBar().maximum() == 0
     fully_visible(mw.btn_check)
+
+
+@pytest.mark.parametrize("size", [(980, 780), (700, 820), (667, 424)])
+def test_rank_rows_do_not_overlap_settings(mw, size):
+    mw.resize(*size)
+    mw.tabs.setCurrentIndex(2)
+    for text in (mw.rank_result.text(), "查询结果第一行\n查询结果第二行"):
+        mw.rank_result.setText(text)
+        settle()
+        form = mw.tabs.widget(2).findChild(QtWidgets.QScrollArea).widget()
+        controls = [mw.set_pin_panel, mw.set_pin_overlay, mw.rank_input, mw.rank_result,
+                    mw.set_auto, mw.set_data, mw.set_usage]
+        for above, below in zip(controls, controls[1:]):
+            assert above.isVisible() and below.isVisible()
+            bottom = above.mapTo(form, QPoint(0, above.height())).y()
+            assert bottom <= below.mapTo(form, QPoint()).y()
+        fully_visible(mw.btn_export)
+        fully_visible(mw.btn_check)

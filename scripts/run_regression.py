@@ -60,6 +60,7 @@ GATES: list[tuple[str, str, list[str], bool]] = [
         "UI 主题隔离契约、浮窗焦点与缩放几何不变量",
         [
             "tests/test_theme.py",
+            "tests/test_diagpackage.py",
             "tests/test_overlay_focus.py",
             "tests/test_overlay_fit.py",
             "tests/test_overlay_scale.py",

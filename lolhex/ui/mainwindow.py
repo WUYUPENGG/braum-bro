@@ -423,10 +423,10 @@ class MainWindow(QMainWindow):
         s = self.engine.settings
         w = _card("card")
         outer = QVBoxLayout(w)
-        outer.setContentsMargins(16, 12, 16, 10)
+        outer.setContentsMargins(16, 8, 16, 6)
         outer.setSpacing(8)
         g = QGridLayout()
-        g.setVerticalSpacing(5)
+        g.setVerticalSpacing(2)
         g.setHorizontalSpacing(10)
         g.setColumnStretch(1, 1)
         outer.addLayout(g)
@@ -581,9 +581,6 @@ class MainWindow(QMainWindow):
         g.addWidget(self.set_low_power, 13, 1, 1, 2)
         g.addWidget(self.set_pin_panel, 14, 1)
         g.addWidget(self.set_pin_overlay, 15, 1)
-        g.addWidget(self.set_auto, 16, 1)
-        g.addWidget(self.set_data, 17, 1)
-        g.addWidget(self.set_usage, 18, 1)
         g.addWidget(self.badge_preview, 6, 2, 5, 1, Qt.AlignTop | Qt.AlignRight)
 
         # 改了就生效、马上写进设置文件
@@ -606,11 +603,15 @@ class MainWindow(QMainWindow):
         self.btn_rank.clicked.connect(self._query_rank)
         rrow.addWidget(self.rank_input, 1)
         rrow.addWidget(self.btn_rank)
-        g.addWidget(label("我的水平"), 15, 0)
-        g.addLayout(rrow, 15, 1, 1, 2)
+        # Append after the overlay switches so each control owns its row.
+        rank_row = g.rowCount()
+        g.addWidget(label("我的水平"), rank_row, 0)
+        g.addLayout(rrow, rank_row, 1, 1, 2)
         self.rank_result = QLabel()
         self.rank_result.setWordWrap(True)
-        g.addWidget(self.rank_result, 16, 1, 1, 2)
+        g.addWidget(self.rank_result, rank_row + 1, 1, 1, 2)
+        for toggle in (self.set_auto, self.set_data, self.set_usage):
+            g.addWidget(toggle, g.rowCount(), 1, 1, 2)
         self._show_rank(s.my_rank)
         self._rank_worker = None
         outer.addStretch(1)
@@ -637,6 +638,11 @@ class MainWindow(QMainWindow):
         theme.mark(self.about_data, muted=True)
         self.about_data.setWordWrap(True)
         cv.addWidget(self.about_data)
+        self.btn_export = QPushButton("导出日志")
+        self.btn_export.setMinimumWidth(120)
+        self.btn_export.setMinimumHeight(32)
+        self.btn_export.setToolTip("把最近的运行日志、系统信息和自动截图打包为本地 zip 文件（不上传），方便反馈 Bug")
+        self.btn_export.clicked.connect(self._open_export_dialog)
         self.btn_check = QPushButton("检查更新")
         self.btn_check.setMinimumWidth(120)
         self.btn_check.setMinimumHeight(32)
@@ -652,6 +658,7 @@ class MainWindow(QMainWindow):
         side = QVBoxLayout()
         side.setSpacing(4)
         side.addStretch(1)
+        side.addWidget(self.btn_export)
         side.addWidget(self.btn_check)
         side.addWidget(self.save_hint)
         side.addStretch(1)
@@ -1269,6 +1276,11 @@ class MainWindow(QMainWindow):
             return
         hint.setText(_saved_html())
         self._saved_timer.start(2000)
+
+    def _open_export_dialog(self) -> None:
+        from .diagdialog import DiagExportDialog
+        dlg = DiagExportDialog(self.engine.settings, parent=self)
+        dlg.exec()
 
     def _recalibrate(self):
         self.engine.reset_calibration()
