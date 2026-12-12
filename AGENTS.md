@@ -133,6 +133,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
+| `docs/FIX_TEST39_SETTINGS.md` | 设置页段位查询重叠修复、日志包分支合并与官网本地联调（未发布） |
 | `docs/FIX_TEST39.md` | 日志导出与复制反馈摘要、官网仓库迁移和教程联调（基线 `test.38`，未发布） |
 | `docs/FIX_TEST37.md` | **修复与仓库迁移记录（`test.37`）**：全面切换至新仓库 `WUYUPENGG/braum-bro` 与 **好哥们布隆（BraumBro）** 品牌（EXE/产物名/独立 AppId/配置平滑迁移），移除上游闭源更新门禁实现直连 GitHub Releases 检查更新，并恢复 `release.yml` 双包正式发版 |
 | `docs/FIX_TEST36.md` | `test.36` 修复与加固记录：三选一版本说明自动向上折行严格对齐卡片宽度、首帧读空立即冻结鼠标列根治选卡漂移误记（`精怪魔法→歌利亚巨人`）、新增 Tab 记分板 3×2 海克斯图标双重巩固自动校正机制，并修复本机 `2999` 实时属性 `timeout_s` 参数 Bug |
