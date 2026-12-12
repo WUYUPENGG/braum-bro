@@ -29,7 +29,10 @@ from . import GITHUB_REPO, RELEASES_PAGE, cloud, official
 
 log = logging.getLogger(__name__)
 API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-FILE_RE = re.compile(r"^AramHex-Setup-[0-9][0-9A-Za-z.\-]*\.exe$")
+RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=10"
+FILE_RE = re.compile(r"^(?:BraumBro|AramHex)-Setup-[0-9][0-9A-Za-z.\-]*\.exe$")
+PORTABLE_RE = re.compile(r"^(?:BraumBro|AramHex)-Portable-[0-9][0-9A-Za-z.\-]*\.zip$")
+_ASSET_VER = re.compile(r"^(?:BraumBro|AramHex)-(?:Setup|Portable)-([0-9][0-9A-Za-z.\-]*)\.(?:exe|zip)$")
 SUMS = "SHA256SUMS.txt"
 VERSION_MIRRORS: list[str] = []  # 1.1.7 起不用 jsDelivr；格式同旧版："<镜像>/@latest/lolhex/__init__.py"
 _VERSION = re.compile(r'^__version__\s*=\s*"([0-9][0-9A-Za-z.\-]*)"', re.M)
@@ -202,16 +205,65 @@ def _sha_from_sums(assets: list[dict], name: str, timeout: float) -> str | None:
     return None
 
 
-def check(current: str, timeout: float = 8, strict: bool = False, api: str = API,
-          mirrors=VERSION_MIRRORS, probe_hosts=PROBE_HOSTS, site: str | None = SITE_LATEST) -> dict | None:
-    """有新版本返回它的信息，没有或查不到返回 None。先问官网，不通再问 GitHub（传入镜像时最后问镜像）。
-    strict=True（用户手动点"检查更新"）时查不到就抛异常，好告诉用户是没新版本还是没连上。
-    site 用默认值时按云控的官网地址顺序问（换了新官网先问新的，内置的最后）。
-    没有官方模块（自己打的包）不查；官方包的模块坏了照常查 GitHub，好让它更新回来。"""
-    if not official.updatable():
-        if strict:
-            raise NotOfficial("这不是官方安装包，不会自动更新")
+def _release_version(rel: dict, current: str) -> str:
+    """从 Release tag 或产物文件名解析出规范版本号（如 v1.4.0 → 1.4.0，test.37 → 1.3.0-test.37）。"""
+    tag = str(rel.get("tag_name") or "").strip().lstrip("vV")
+    if _PRE.fullmatch(tag):
+        return tag
+    for a in rel.get("assets") or []:
+        m = _ASSET_VER.fullmatch(str(a.get("name") or ""))
+        if m and _PRE.fullmatch(m.group(1)):
+            return m.group(1)
+    if re.fullmatch(r"test\.\d+", tag):
+        base = current.split("-", 1)[0].lstrip("vV")
+        if _PRE.fullmatch(base):
+            return f"{base}-{tag}"
+    return tag
+
+
+def _parse_github_release(rel: dict, current: str, timeout: float, *, allow_prerelease: bool = False) -> dict | None:
+    if not isinstance(rel, dict) or rel.get("draft"):
         return None
+    if rel.get("prerelease") and not allow_prerelease:
+        return None
+    version = _release_version(rel, current)
+    if not is_newer(version, current):
+        return None
+    assets = rel.get("assets") or []
+    setup = next((a for a in assets if FILE_RE.match(a.get("name") or "")), None)
+    portable = next((a for a in assets if PORTABLE_RE.match(a.get("name") or "")), None)
+    chosen = setup or portable
+    if not chosen:
+        raise ValueError("这个版本没有安装包")
+    digest = str(chosen.get("digest") or "")
+    sha = digest[7:].lower() if digest.startswith("sha256:") else _sha_from_sums(assets, chosen["name"], timeout)
+    if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
+        raise ValueError("这个版本的安装包没有 SHA-256，不能安全下载")
+    info = {
+        "version": version,
+        "file": chosen["name"],
+        "sha256": sha,
+        "size": chosen.get("size"),
+        "url": setup["browser_download_url"] if setup else None,
+        "notes": (rel.get("body") or "").strip()[:600],
+        "page": rel.get("html_url") or RELEASES_PAGE,
+    }
+    if not setup and portable:
+        info["portable_url"] = portable["browser_download_url"]
+        info["portable_only"] = True
+    if rel.get("prerelease"):
+        info["prerelease"] = True
+    return info
+
+
+def check(current: str, timeout: float = 8, strict: bool = False, api: str = API,
+          mirrors=VERSION_MIRRORS, probe_hosts=PROBE_HOSTS, site: str | None = SITE_LATEST,
+          releases_api: str | None = None) -> dict | None:
+    """有新版本返回它的信息，没有或查不到返回 None。
+    若配置了官网更新源先问官网，否则直接查 GitHub Releases（WUYUPENGG/braum-bro）。
+    - 正式版（如 1.3.0）：只检查正式 Release，忽略 prerelease；
+    - 测试版（如 1.3.0-test.37）：优先检查正式 Release，若无更新正式版则再检查较新的 test.* 预发布。
+    strict=True（用户手动点"检查更新"）时查不到就抛异常，好告诉用户是没新版本还是没连上。"""
     for url in (official.urls("latest", cloud.sites()) if site == SITE_LATEST else [site] if site else []):
         try:
             return check_site(current, min(timeout, 6), url)
@@ -219,21 +271,28 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
             log.info("官网查更新失败（%s），换下一个：%s", url, e)
     try:
         r = requests.get(api, headers=cloud.headers(Accept="application/vnd.github+json"), timeout=timeout)
-        if r.status_code == 404:
-            return None  # 还没有发布过
-        r.raise_for_status()
-        rel = r.json()
-        version = str(rel.get("tag_name") or "").lstrip("vV")
-        if rel.get("draft") or rel.get("prerelease") or not is_newer(version, current):
-            return None
-        assets = rel.get("assets") or []
-        setup = next((a for a in assets if FILE_RE.match(a.get("name") or "")), None)
-        if not setup:
-            raise ValueError("这个版本没有安装包")
-        digest = str(setup.get("digest") or "")
-        sha = digest[7:].lower() if digest.startswith("sha256:") else _sha_from_sums(assets, setup["name"], timeout)
-        if not sha or not re.fullmatch(r"[0-9a-f]{64}", sha):
-            raise ValueError("这个版本的安装包没有 SHA-256，不能安全下载")
+        info = None
+        if r.status_code != 404:
+            r.raise_for_status()
+            info = _parse_github_release(r.json(), current, timeout, allow_prerelease=False)
+        if info is not None:
+            return info
+        # 当前运行的是测试版（x.y.z-test.N）且没有更新的正式版：继续检查预发布列表
+        rel_api = releases_api if releases_api is not None else (RELEASES_API if api == API else None)
+        if is_test(current) and rel_api:
+            rr = requests.get(rel_api, headers=cloud.headers(Accept="application/vnd.github+json"), timeout=timeout)
+            if rr.status_code != 404:
+                rr.raise_for_status()
+                best = None
+                for item in (rr.json() or []):
+                    try:
+                        cand = _parse_github_release(item, current, timeout, allow_prerelease=True)
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    if cand and (best is None or is_newer(cand["version"], best["version"])):
+                        best = cand
+                return best
+        return None
     except requests.RequestException as e:  # 连不上 GitHub（或被限流）：换镜像查版本号
         log.info("GitHub 查更新失败，改查镜像：%s", e)
         try:
@@ -248,9 +307,6 @@ def check(current: str, timeout: float = 8, strict: bool = False, api: str = API
         if strict:
             raise
         return None
-    return {"version": version, "file": setup["name"], "sha256": sha, "size": setup.get("size"),
-            "url": setup["browser_download_url"], "notes": (rel.get("body") or "").strip()[:600],
-            "page": rel.get("html_url") or RELEASES_PAGE}
 
 
 def download(info: dict, progress=None, folder: Path | None = None, slow_bps: float = SLOW_BPS,
@@ -258,7 +314,7 @@ def download(info: dict, progress=None, folder: Path | None = None, slow_bps: fl
     """下载安装包，核对 SHA-256 后再替换目标文件。progress(已下载字节, 总字节)。
     下了 slow_after_s 秒平均速度还低于 slow_bps 就停下，抛 SlowDownload（国内连 GitHub 常见）。"""
     import time
-    folder = Path(folder or Path(tempfile.gettempdir()) / "aramhex-update")
+    folder = Path(folder or Path(tempfile.gettempdir()) / "braumbro-update")
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / info["file"]
     h = hashlib.sha256()

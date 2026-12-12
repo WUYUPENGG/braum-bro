@@ -3,7 +3,7 @@
 # 这样装进用户电脑的就是签过名的那份目录，一个字节都不改。
 # 用法（PowerShell 7）：pwsh -NoProfile -File packaging/package.ps1 -Dist <程序目录> -Version <版本> [-PythonExe <python>] [-Out <输出目录>] [-InnoCompiler <ISCC.exe>] [-PortableOnly] [-Terms <使用条款>]
 # 正式版本号（不带 -test.N）会用 scripts/check_release_data.py 检查程序目录内置的资料
-# 输出：<Out>/AramHex-Setup-<版本>.exe、AramHex-Portable-<版本>.zip，更新 SHA256SUMS.txt 中对应条目（Out 默认 build/release）。
+# 输出：<Out>/BraumBro-Setup-<版本>.exe、BraumBro-Portable-<版本>.zip，更新 SHA256SUMS.txt 中对应条目（Out 默认 build/release）。
 param([Parameter(Mandatory)][string]$Dist, [Parameter(Mandatory)][string]$Version, [string]$Out,
       [string]$InnoCompiler, [switch]$PortableOnly, [string]$Terms, [string]$PythonExe)
 $ErrorActionPreference = 'Stop'
@@ -11,7 +11,7 @@ $env:PYTHONUTF8 = '1'
 $root = Split-Path -Parent $PSScriptRoot
 if ($Version -notmatch '^\d+\.\d+\.\d+(-test\.\d+)?$') { throw "版本号不对：$Version" }
 $Dist = (Resolve-Path -LiteralPath $Dist).ProviderPath
-$exe = Join-Path $Dist 'AramHex.exe'
+$exe = Join-Path $Dist 'BraumBro.exe'
 $internal = Join-Path $Dist '_internal'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf) -or -not (Test-Path -LiteralPath $internal -PathType Container)) {
     throw "不是程序目录：$Dist"
@@ -58,11 +58,11 @@ try {
         if ($Terms) { $defines += "/DTerms=$Terms" }
         & $iscc @defines (Join-Path $PSScriptRoot 'LolHex.iss')
         if ($LASTEXITCODE) { throw 'Inno Setup 编译失败' }
-        $setup = "AramHex-Setup-$Version.exe"
+        $setup = "BraumBro-Setup-$Version.exe"
     }
 
     # 便携版：同一份程序目录加 portable.txt。
-    $stage = Join-Path $work "AramHex-$Version"
+    $stage = Join-Path $work "BraumBro-$Version"
     [IO.Directory]::CreateDirectory($stage) | Out-Null
     foreach ($item in Get-ChildItem -Force -LiteralPath $Dist) {
         Copy-Item -LiteralPath $item.FullName -Recurse -Destination $stage -Force
@@ -70,12 +70,12 @@ try {
     Set-Content -LiteralPath (Join-Path $stage 'portable.txt') -Encoding utf8 -Value @'
 这是便携版：配置、日志和下载的数据都放在本目录的 userdata 文件夹里，不写系统目录。
 删除整个文件夹即可卸载。有新版本时助手会提示，请到 GitHub 下载新的便携版替换。
-https://github.com/czgreat/aramhex/releases
+https://github.com/WUYUPENGG/braum-bro/releases
 '@
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
     Copy-Item -LiteralPath (Join-Path $root 'NOTICE.md') -Destination $stage
     if ($Terms) { Copy-Item -LiteralPath $Terms -Destination (Join-Path $stage '使用条款.txt') }
-    $zip = "AramHex-Portable-$Version.zip"
+    $zip = "BraumBro-Portable-$Version.zip"
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($stage, (Join-Path $work $zip), [IO.Compression.CompressionLevel]::Optimal, $true)
 

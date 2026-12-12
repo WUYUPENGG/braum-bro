@@ -52,14 +52,18 @@ def test_source_run_only_talks_to_github(tmp_path, outbound):
     with pytest.raises(rank.RankError, match="不是官方安装包"):
         rank.lookup("a#1")
     assert update.check("1.0.0") is None and update.download_page() == RELEASES_PAGE
-    with pytest.raises(update.NotOfficial):
+    # 开源正式/测试包直连自家 GitHub Releases 检查更新（不再报 NotOfficial），断网时仅抛出网络异常且绝不连上游官网
+    with pytest.raises(requests.ConnectionError):
         update.check("1.0.0", strict=True)
     with pytest.raises(patch.NeedFullInstall, match="不是官方安装包"):
         patch.prepare("9.9.9", root=tmp_path)
     store = PublicStore(tmp_path / "data", managed_official=True)
     assert store.base_urls == [RAW_BASE]
     store.refresh(force=True)
-    assert outbound and all(u.startswith("https://raw.githubusercontent.com/") for u in outbound), outbound
+    assert outbound and all(
+        u.startswith(("https://raw.githubusercontent.com/", "https://api.github.com/repos/WUYUPENGG/braum-bro/"))
+        for u in outbound
+    ), outbound
 
 
 def test_official_data_falls_back_to_github(tmp_path):

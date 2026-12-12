@@ -1,6 +1,6 @@
 """运行配置与本地目录。
 
-配置文件：%APPDATA%\\AramHex\\config.json（可用环境变量 ARAMHEX_HOME 改目录）。
+配置文件：%APPDATA%\\BraumBro\\config.json（可用环境变量 BRAUMBRO_HOME 或 ARAMHEX_HOME 改目录）。
 便携版：程序目录里有 portable.txt 时，配置、日志和数据都放在程序目录的 userdata 下，不写 %APPDATA%。
 首次运行会写出默认值，之后手改即可；未知键保留不动。
 """
@@ -47,7 +47,8 @@ def atomic_write_text(path: Path, text: str) -> None:
                 pass
 
 
-APP_DIR_NAME = "AramHex"
+APP_DIR_NAME = "BraumBro"
+LEGACY_APP_DIR_NAME = "AramHex"
 # 默认不注册游戏快捷键；系统占用检查无法发现游戏内部的录像等键位。
 DEFAULT_OVERLAY_HOTKEY = ""
 # 详情的背景（1.2.0，只在详情里点「背景」按钮换，设置页没有）：透明 = 1.1.9 的样子（详情几乎透明）；有玩家说看不清字，可以换到盖住后面的游戏画面
@@ -77,16 +78,39 @@ def is_portable() -> bool:
     return (program_dir() / "portable.txt").is_file()
 
 
+def _migrate_legacy_config(base: Path, target: Path) -> None:
+    """首次切换到 BraumBro 目录时，若旧版 %APPDATA%\\AramHex 有配置，平滑复制一份（不删旧目录）。"""
+    legacy = base / LEGACY_APP_DIR_NAME
+    if legacy == target or not legacy.is_dir():
+        return
+    if (target / "config.json").is_file():
+        return
+    if not (legacy / "config.json").is_file():
+        return
+    import shutil
+    for name in ("config.json", "avoid_list.json", "player_notes.json"):
+        src = legacy / name
+        dst = target / name
+        if src.is_file() and not dst.exists():
+            try:
+                shutil.copy2(src, dst)
+            except OSError:
+                pass
+
+
 def app_home() -> Path:
-    env = os.environ.get("ARAMHEX_HOME")
+    env = os.environ.get("BRAUMBRO_HOME") or os.environ.get("ARAMHEX_HOME")
     if env:
         home = Path(env)
+        home.mkdir(parents=True, exist_ok=True)
     elif is_portable():
         home = program_dir() / "userdata"
+        home.mkdir(parents=True, exist_ok=True)
     else:
-        base = os.environ.get("APPDATA") or str(Path.home())
-        home = Path(base) / APP_DIR_NAME
-    home.mkdir(parents=True, exist_ok=True)
+        base = Path(os.environ.get("APPDATA") or str(Path.home()))
+        home = base / APP_DIR_NAME
+        home.mkdir(parents=True, exist_ok=True)
+        _migrate_legacy_config(base, home)
     return home
 
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 import sys
 
 KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-NAME = "AramHex"
+NAME = "BraumBro"
+LEGACY_NAME = "AramHex"
 
 
 def _command() -> str:
@@ -34,13 +35,19 @@ def set_enabled(on: bool) -> None:
     if on:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_SET_VALUE) as k:
             winreg.SetValueEx(k, NAME, 0, winreg.REG_SZ, _command())
+            if hasattr(winreg, "DeleteValue"):
+                try:
+                    winreg.DeleteValue(k, LEGACY_NAME)
+                except OSError:
+                    pass
     else:
         try:
             k = winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_SET_VALUE)
         except FileNotFoundError:
             return  # 全新账号连 Run 键都没有：本来就没开自启，无需创建或报错
         with k:
-            try:
-                winreg.DeleteValue(k, NAME)
-            except FileNotFoundError:
-                pass
+            for val in (NAME, LEGACY_NAME):
+                try:
+                    winreg.DeleteValue(k, val)
+                except FileNotFoundError:
+                    pass

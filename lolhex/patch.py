@@ -58,12 +58,12 @@ def sources_for(version: str) -> list[str]:
 
 SOURCES = sources_for("0")  # 只用作默认值的形状；实际按要更新到的版本取 sources_for(version)
 # 会随我们发版变化的文件；其余都是第三方库（Qt、OpenCV、识别模型……），变了就要完整安装包
-PATCHABLE_PREFIXES = ("AramHex.exe", "_internal/base_library.zip", "_internal/lolhex/")
+PATCHABLE_PREFIXES = ("BraumBro.exe", "_internal/base_library.zip", "_internal/lolhex/")
 LOCAL_MARKERS = {"debug.txt", "portable.txt"}  # 程序旁的本机开关，各台电脑不一样，不算程序文件
 STAGING, BACKUP = "_update_new", "_update_old"
 ROLLBACK_INCOMPLETE = "update-rollback-incomplete.txt"  # 有这个文件就说明旧文件没全部还原，_update_old 不能删
 UPDATE_INTERRUPTED = "Incremental update did not finish."
-UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{1107079E-6C48-46FD-938D-04B1C3EA9A72}_is1"
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F4C2A6E-9B7D-4E53-A1C8-5D3E7F2B4A91}_is1"
 
 
 class NotWritable(Exception):
@@ -93,7 +93,8 @@ _CODE = (".dll", ".pyd", ".exe", ".py", ".pyc", ".zip", ".pth")
 def is_patchable(rel: str) -> bool:
     # 第三方库的 *.dist-info/ 是安装记录（RECORD 等），每次重新 pip install 内容都会变，但不影响运行；
     # 一共只有约 0.3MB，也放进增量更新，免得因为它们就要重下完整安装包
-    return (rel == PATCHABLE_PREFIXES[0] or rel == PATCHABLE_PREFIXES[1] or rel.startswith(PATCHABLE_PREFIXES[2])
+    return (rel in (PATCHABLE_PREFIXES[0], "AramHex.exe", PATCHABLE_PREFIXES[1])
+            or rel.startswith(PATCHABLE_PREFIXES[2])
             or ".dist-info/" in rel or rel.lower() in VC_RUNTIME or rel == CV2_PIN)
 
 

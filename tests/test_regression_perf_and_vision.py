@@ -198,7 +198,11 @@ def test_production_code_client_boundary_and_secrets_audit():
 
     for py in sorted(root.rglob("*.py")):
         text = py.read_text(encoding="utf-8")
+        lowered = text.lower()
         assert not private_ip_re.search(text), f"{py} 包含硬编码局域网 IP"
-        assert "wuyupeng" not in text.lower(), f"{py} 包含个人用户名"
+        assert "wuyupeng123" not in lowered, f"{py} 包含 NAS 用户名"
+        assert "/users/wuyupeng" not in lowered and "\\users\\wuyupeng" not in lowered, f"{py} 包含本机个人路径"
+        sanitized = lowered.replace("wuyupengg/braum-bro", "")
+        assert "wuyupeng" not in sanitized, f"{py} 包含个人用户名（公开仓库名 WUYUPENGG/braum-bro 除外）"
         if py.name in ("lcu_readonly.py", "live_client.py"):
             assert not forbidden_write_re.search(text), f"{py} 违反只读白名单红线：包含写请求方法"

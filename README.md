@@ -1,50 +1,32 @@
-# AramHex 海克斯大乱斗助手
+# 好哥们布隆（BraumBro）
 
-英雄联盟国服「海克斯大乱斗」桌面助手。官网：[aramhex.com](https://aramhex.com)
+英雄联盟国服「海克斯大乱斗」桌面助手。
 
-- **英雄胜率**：选英雄时自动认出你和队友的英雄，显示胜率和评级。
-- **海克斯胜率**：三选一时按本英雄的海克斯胜率推荐。
-- **出装与加点**：官方出装和技能加点，按胜率排序。选到命运之武器时显示装备参考。
-- **出装加点详情**：对局中鼠标移到浮窗所在的角就出现按钮，点一下展开出装、加点详情。海克斯推荐自动出现。
-- **分段**：支持娱乐、中分、前 5%。当前统计未提供分段时，统一使用全体样本，并显示实际口径。
-- **外服**：繁中客户端（台服等）不用设置直接能用；日服、美服、欧服等在设置里选游戏语言（韩服不支持）。
+- **英雄胜率与选人推荐**：选英雄时自动识别你和队友的英雄，显示胜率、评级、阵容补位建议与避坑预警（支持纯只读本机 LCU 战绩查询，可一键关闭）。
+- **海克斯三选一推荐**：按本英雄胜率、版本改动提醒与已重随状态推荐最优海克斯，并支持 Tab 记分板 3×2 海克斯图标双重巩固校正。
+- **实时动态出装与针对策略**：融合海克斯联动出装、命运之武器提权、敌方威胁（破盾巨蛇之牙 / 定位匹配重伤）、本机 `2999` 只读实时属性（暴击溢出提醒 / 750g 属性锻造建议），并在商店内提供 LoL 主题视觉选框。
+- **游戏内小地图对齐浮窗**：默认对齐右下角小地图，支持自由拖拽浮球与低配省电模式。
+- **外服**：繁中客户端（台服等）免设置即用；日服、美服、欧服等可在设置里切换游戏语言（韩服不支持）。
 
-只截屏识别，不连接游戏客户端或对局接口，不读取游戏进程和内存，不注入、不模拟按键。
+严格遵守游戏客户端只读红线：仅截屏识别，且本机 LCU / `127.0.0.1:2999` 均为可选、可一键关闭的纯只读 `GET` 白名单，绝不执行任何写操作、读内存、注入或模拟按键。
 
 ## 下载
 
-- 官网：[aramhex.com](https://aramhex.com)
-- GitHub：[Releases](https://github.com/czgreat/aramhex/releases)
-  - `AramHex-Setup-<版本>.exe`：安装版，可以在软件里一键更新
-  - `AramHex-Portable-<版本>.zip`：便携版，解压就能用
+- GitHub Releases：[WUYUPENGG/braum-bro/releases](https://github.com/WUYUPENGG/braum-bro/releases)
+  - `BraumBro-Setup-<版本>.exe`：安装版，支持软件内「检查更新」自动校验 SHA-256 并升级
+  - `BraumBro-Portable-<版本>.zip`：便携版，解压即用
 
-游戏要设成**无边框**或**窗口化**。Windows 提示「已保护你的电脑」时，点「更多信息」→「仍要运行」。
+游戏需设为**无边框**或**窗口化**。Windows SmartScreen 提示时点击「更多信息」→「仍要运行」。
 
-排查问题时，可在 `AramHex.exe` 旁或数据目录里放一个空的 `debug.txt`，从托盘退出后重新打开。它只是调试开关，日志写在数据目录的 `aramhex.log`：便携版是程序旁的 `userdata`，安装版是 `%APPDATA%\AramHex`。请确认文件不是 `debug.txt.txt`；删除标记并重启可关闭调试。
+排查问题时，可在 `BraumBro.exe` 旁或数据目录放一个空的 `debug.txt`，从托盘退出后重开。日志位于数据目录（便携版为程序旁的 `userdata`，安装版为 `%APPDATA%\BraumBro`；首次从旧版迁移时会自动复制旧 `%APPDATA%\AramHex` 配置）。
 
-调试模式会额外保存选英雄和海克斯选择截图，比较游戏性能时先不要开启。
+## 数据与开源协议
 
-## 游戏浮窗与性能排查
-
-浮窗可以正常出现在截图和录屏里。旧的“录屏、截图时显示浮窗”设置已在 1.1.1 删除；助手只在用于识别的截图里遮掉自己绘制的区域，避免认到自己的文字。
-
-设置页提供浮窗位置和海克斯标签位置，改了马上生效。1.2.0 起详情右下角有「背景」按钮，点一下在透明、半透明、不透明之间换，看不清字就换成不透明。1.1.7 起对局中的按钮在第一次选完海克斯后隐藏，鼠标移到原位置才出现。开着助手就显示浮窗，不想要浮窗退出助手即可。改动自动保存，改完设置页底部会短暂显示“已保存”。
-
-遇到掉帧、黑闪或无边框下帧率封顶，需要分别检查浮窗、截图和 OCR。完全退出助手会同时停止这些工作，仅凭“退出后恢复”还不能确定原因。对照步骤和版本差异见 [游戏显示与性能排查](docs/display-performance.md)。
-
-## 隐私
-
-使用统计与诊断日志的处理方式，详见[隐私声明](PRIVACY.md)。
-
-## 数据
-
-- 胜率统计和命运之武器装备参考：见 [aramhex-data](https://github.com/czgreat/aramhex-data)（CC BY-NC 4.0）。统计的是部分对局，不是全服数据。
-- 在线查询：[aramhex.com/data](https://aramhex.com/data/) 可以按英雄或按海克斯查看。某个英雄每个海克斯的胜率打开 `https://aramhex.com/data/hero/英雄名/`（如 [亚索](https://aramhex.com/data/hero/%E4%BA%9A%E7%B4%A2/)），某个海克斯在每个英雄上的胜率打开 `https://aramhex.com/data/augment/海克斯名/`（如 [秘术冲拳](https://aramhex.com/data/augment/%E7%A7%98%E6%9C%AF%E5%86%B2%E6%8B%B3/)）。
-- 英雄、海克斯、装备的名称、图标和说明，以及官方出装和加点：腾讯官方公开数据。
+- 胜率统计与命运之武器装备参考：海克斯大乱斗统计数据（[github.com/czgreat/aramhex-data](https://github.com/czgreat/aramhex-data)），协议为 [CC BY-NC 4.0](https://github.com/czgreat/aramhex-data/blob/main/LICENSE)（非商用）。
+- 英雄、海克斯、装备资料与版本公告：来自腾讯/英雄联盟官方公开数据。
+- 源码基于 [MIT](LICENSE) 协议开源（衍生自开源项目 `aramhex`）；第三方组件声明见 [NOTICE.md](NOTICE.md)。
 
 ## 从源码运行
-
-从源码运行、自己打的包不连官网：识别、浮窗、推荐照常，统计数据从 GitHub 的 [aramhex-data](https://github.com/czgreat/aramhex-data) 更新；没有查分、自动更新和日志上传。
 
 Windows 10/11 64 位，Python 3.13：
 
@@ -55,12 +37,4 @@ python -m venv .venv
 .venv\Scripts\python -m pytest
 ```
 
-打包和发版见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
-
-1.1.7 对局中按钮的显示规则见 [对局中按需显示浮窗按钮](docs/on-demand-overlay.md)。
-
-## 协议
-
-源码 [MIT](LICENSE)；官方安装包另有使用条款，比公开源码多带一小段不公开的代码，用来向官网证明这是官方软件；官网的查分、数据下载等服务只给官方软件和官网网页用。改版、自己发布请换名字和图标。统计数据 [CC BY-NC 4.0](https://github.com/czgreat/aramhex-data/blob/main/LICENSE)；第三方组件见 [NOTICE.md](NOTICE.md)。
-
-非官方工具，和腾讯、Riot Games 没有关系。
+非官方非商用工具，与腾讯、Riot Games 无关。

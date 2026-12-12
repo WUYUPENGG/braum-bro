@@ -1,4 +1,4 @@
-# AramHex 项目约定（给所有 AI/人读的第一份文件）
+# 好哥们布隆（BraumBro）项目约定（给所有 AI/人读的第一份文件）
 
 改代码前先读这份。它只写**规则和事实**，原理和细节在 `docs/` 里。
 
@@ -6,9 +6,9 @@
 
 | 角色 | 地址 | 用途 |
 |---|---|---|
-| **主仓库** | `github.com/WUYUPENGG/aramhex` | 公开仓库、GitHub Actions、Release 下载 |
+| **主仓库** | `github.com/WUYUPENGG/braum-bro` | 公开仓库、GitHub Actions、Release 下载与软件内自动更新源 |
 | **CI 源码** | `http://192.168.31.159:9980/wuyupeng/aramhex.git`（NAS GitLab） | Jenkins 从这里拉代码、GitLab 备份 |
-| 上游 | `github.com/czgreat/aramhex`（`upstream`，只 fetch 不 push） | 取标签、合并上游修复 |
+| 上游 | `github.com/czgreat/aramhex`（`upstream`，只 fetch 不 push） | 取标签、参考上游修复 |
 
 **为什么 GitLab 必须有一份**：Jenkins 在 NAS 内网，拉 `github.com` 实测 17KB/s
 （11MB 仓库要 10 分钟，常超时），拉同局域网 GitLab 是秒级。没有 GitLab 那份，CI 就跑不动。
@@ -37,7 +37,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 2. **换机器 clone 之后必须先配双推**，否则那边推的东西永远到不了 CI：
 
    ```bash
-   git remote set-url --add --push origin https://github.com/WUYUPENGG/aramhex.git
+   git remote set-url --add --push origin https://github.com/WUYUPENGG/braum-bro.git
    git remote set-url --add --push origin http://oauth2@192.168.31.159:9980/wuyupeng/aramhex.git
    ```
 
@@ -54,8 +54,8 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 |---|---|---|---|
 | GitHub Actions `测试`（`ci.yml`） | push main / PR | Windows 全量测试 | 无 |
 | NAS Jenkins `aramhex` | GitLab push（webhook）+ 5 分钟轮询 | Linux 全量测试（Docker） | junit 报告 |
-| GitHub Actions `打测试包`（`package.yml`） | 推 `test.<数字>` 标签 / 手动 | 测试 → PyInstaller → 便携版 zip → prerelease | 安装包 |
-| GitHub Actions `发版检查`（`release.yml`） | 推 `v*` 标签 | 版本号、内置资料、测试 | 无（1.3.0 起不在这里打包） |
+| GitHub Actions `打测试包`（`package.yml`） | 推 `test.<数字>` 标签 / 手动 | 测试 → PyInstaller → Inno Setup 安装版 + 便携版 zip → prerelease | 安装包 + 便携包 |
+| GitHub Actions `正式发版`（`release.yml`） | 推 `v*` 标签 | 版本号、内置资料、测试 → 安装版 + 便携版 zip → 正式 Release | 安装包 + 便携包 |
 
 ### 硬规则
 
@@ -64,17 +64,16 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 7. **出测试包就推标签**，不要手动跑脚本：
 
    ```bash
-   git tag test.4 && git push origin test.4      # 版本号变成 1.3.0-test.4
+   git tag test.37 && git push origin test.37      # 版本号变成 1.3.0-test.37
    ```
 
-   产物在 `https://github.com/WUYUPENGG/aramhex/releases/tag/test.4`，
-   不用登录就能下。`test.1`/`test.2`/`test.3` 已经用掉了，**不要复用测试号**。
-8. 测试包**默认只出便携版**：安装包的 AppId 和官方版相同（`packaging/LolHex.iss:14`），
-   装上去会被当成官方版升级。要验安装流程才用 Run workflow 取消勾选。
+   产物在 `https://github.com/WUYUPENGG/braum-bro/releases/tag/test.37`，
+   不用登录就能下。已用过的测试号**严禁复用**。
+8. 测试包默认**同时出安装版与便携版**：`packaging/LolHex.iss` 已切换为独立 `AppId`（`{8F4C2A6E-9B7D-4E53-A1C8-5D3E7F2B4A91}`），与上游版本完全隔离，不会互相覆盖；如需只出便携版，可在 Run workflow 勾选 `portable_only`。
 9. **每次代码更新与发包前必须执行标准化 5 道门禁回归流程**（详见 `docs/REGRESSION_TEST_FLOW.md`）：
-   - 开发自检（Gate 1–4，约 23 秒）：`.venv/bin/python scripts/run_regression.py --fast`
+   - 开发自检（Gate 1–4，约 25 秒）：`.venv/bin/python scripts/run_regression.py --fast`
    - 发包前完整回归（Gate 1–5 含全量 pytest）：`.venv/bin/python scripts/run_regression.py`
-   - 期望全量 `1399 passed, 18 skipped`（0 失败，退出码 0；覆盖逻辑/画面识别 P0–P1/热路径延迟预算/UI 几何契约与只读合规静态审计）。任何一道门禁失败**禁止 push 与打标签**。
+   - 期望全量 `1402 passed, 18 skipped`（0 失败，退出码 0；覆盖逻辑/画面识别 P0–P1/热路径延迟预算/UI 几何契约与只读合规静态审计）。任何一道门禁失败**禁止 push 与打标签**。
 
 ## 3. 环境事实（别踩）
 
@@ -125,16 +124,17 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 事 | 卡在谁 |
 |---|---|
-| 改名、换图标、安装包 AppId | 新名：**好哥们布隆**（窗口标题、托盘提示与气泡、新手教程、关于页、命令行提示、启动失败弹窗、EXE 文件描述、安装包显示名已切换）；图标已定稿为**布隆原皮竖大拇指 + 左肩吐舌魄罗终稿（六角海克斯冰盾 + 乌黑八字胡/黑浓眉 + 赤膊肌肉斜挎棕皮带 + 棕皮护腕竖大拇指 + 左肩经典雪白吐舌魄罗）**并更新 `lolhex.ico`/`icon.png`；没动的是标识类名字：单实例锁 `haidoubangshou-single-instance`、配置目录 `%APPDATA%\AramHex`、注册表自启值 `AramHex`、exe 与产物文件名；正式发版前同步换独立安装包 `AppId` |
+| 改名、换图标、安装包 AppId 与新仓库迁移 | **已完成（`test.37`）**：新名 **好哥们布隆（BraumBro）**、主仓库 `WUYUPENGG/braum-bro`、EXE `BraumBro.exe`、独立 `AppId`（`8F4C2A6E-9B7D-4E53-A1C8-5D3E7F2B4A91`）、`%APPDATA%\BraumBro`（含旧配置平滑迁移）、自启项 `BraumBro`、单实例锁 `braumbro-single-instance`、应用内直连新仓库自动检查更新 |
 | 界面重构（深浅色、布局） | 进行中（已完成组件化卡片、英雄排行页、返回键、海克斯图标；后续继续打磨更彻底的苹果风与细化敌方阵容规则） |
 | 数据镜像（`lolhex/data/public.py` 的 `DATA_SOURCES`） | 等用户定放哪（NAS 合适） |
-| `release.yml` 恢复「打包并发布」 | 改名之后 |
+| `release.yml` 恢复「打包并发布」 | **已完成（`test.37`）**：推 `v*` 标签自动测试、打安装版 + 便携版并发布 `WUYUPENGG/braum-bro` 正式 Release |
 
 ## 6. 文档索引
 
 | 文件 | 讲什么 |
 |---|---|
-| `docs/FIX_TEST36.md` | **最新修复与加固记录（`test.36`）**：三选一版本说明自动向上折行严格对齐卡片宽度、首帧读空立即冻结鼠标列根治选卡漂移误记（`精怪魔法→歌利亚巨人`）、新增 Tab 记分板 3×2 海克斯图标双重巩固自动校正机制，并修复本机 `2999` 实时属性 `timeout_s` 参数 Bug |
+| `docs/FIX_TEST37.md` | **最新修复与仓库迁移记录（`test.37`）**：全面切换至新仓库 `WUYUPENGG/braum-bro` 与 **好哥们布隆（BraumBro）** 品牌（EXE/产物名/独立 AppId/配置平滑迁移），移除上游闭源更新门禁实现直连 GitHub Releases 检查更新，并恢复 `release.yml` 双包正式发版 |
+| `docs/FIX_TEST36.md` | `test.36` 修复与加固记录：三选一版本说明自动向上折行严格对齐卡片宽度、首帧读空立即冻结鼠标列根治选卡漂移误记（`精怪魔法→歌利亚巨人`）、新增 Tab 记分板 3×2 海克斯图标双重巩固自动校正机制，并修复本机 `2999` 实时属性 `timeout_s` 参数 Bug |
 | `docs/FIX_TEST35.md` | `test.35` 修复与交付记录：修复 `26.24` 实测 4 处海克斯公告解析/显示问题（`升级：焚天` 冒号符文独立拆出、`泰坦的坚决` 削弱校准、去残缺括号、三选一单行精简）、刷新 `26.24` 内置快照，并正式纳入「好哥们布隆」改名与布隆+魄罗新图标 |
 | `docs/FIX_TEST34.md` | `test.34` 功能交付记录：国服官方版本公告解析（仅海克斯大乱斗专属英雄修正与强化符文改动，自动过滤云顶之弈 + 数据滞后判定）、局内悬浮窗/三选一/符文介绍榜改动提醒，以及首次安装 6 步交互式使用教程 |
 | `docs/FIX_TEST33.md` | `test.33` 修复与视觉升级记录：商店选取框与海克斯三选一 OCR 标注框升级为 LoL 主题矢量特效（默认「棱彩圣殿」悬浮能量爪 + 虹彩流光 + 斜向扫光，并内置海克斯精工/极地霜刻/战术战徽/极简经典共 5 套可选，低配省电模式自动静态零开销） |

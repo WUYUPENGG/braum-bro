@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGrid
                                QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QScrollArea,
                                QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
-from .. import __version__, cloud, cloudsettings, i18n, logupload, official, patch, rank, recommend, update
+from .. import EXE_NAME, __version__, cloud, cloudsettings, i18n, logupload, official, patch, rank, recommend, update
 from ..config import is_portable
 from ..data.public import BANDS, norm_band
 from . import autostart, buildview, cards, theme, workers as _workers
@@ -1332,11 +1332,10 @@ class MainWindow(QMainWindow):
 
     def _check_failed(self, msg: str):
         logging.getLogger(__name__).warning("检查更新失败：%s", msg)
-        own_build = not official.updatable()  # 自己打的包不自动更新，不是失败
-        box = QMessageBox(QMessageBox.Information if own_build else QMessageBox.Warning, "检查更新",
-                          ("这不是官方安装包，不会自动更新。" if own_build else "检查更新失败，请稍后再试。")
+        box = QMessageBox(QMessageBox.Warning, "检查更新",
+                          "检查更新失败，请检查网络连接或稍后再试。"
                           + self._data_line(), parent=self)
-        b_site = box.addButton("官网下载" if official.available() else "下载页", QMessageBox.ActionRole)
+        b_site = box.addButton("官网下载" if official.available() else "打开下载页", QMessageBox.ActionRole)
         box.addButton("关闭", QMessageBox.RejectRole)
         box.exec()
         if box.clickedButton() is b_site:
@@ -1353,8 +1352,8 @@ class MainWindow(QMainWindow):
             return
         self._update_info = info
         notes = f"<br><span style='color:{theme.MUTED}'>{escape(info['notes'][:200])}</span>" if info.get("notes") else ""
-        # 打包后的程序都能先试增量更新；源码运行时只有带安装包地址的才能直接装
-        direct = patch.install_root() is not None or (bool(info.get("url")) and not is_portable())
+        # 安装版可直接下载安装包静默升级；便携版（无官方增量源时）或源码运行直接引导前往下载页
+        direct = (patch.install_root() is not None and official.updatable()) or (bool(info.get("url")) and not is_portable())
         self.update_text.setText(f"<b>有新版本 {info['version']}</b>（当前 {__version__}）{notes}")
         self.btn_update.setText("立即更新" if direct else "去下载")
         self.update_bar.show()
@@ -1379,9 +1378,13 @@ class MainWindow(QMainWindow):
     def _start_update(self):
         if not self._update_info or (self._worker and self._worker.isRunning()):
             return
+        # 便携版（无官方增量源）或没有安装包直链：直接打开新版本 Release 下载页
+        if not official.updatable() and (is_portable() or not self._update_info.get("url")):
+            webbrowser.open(self._update_info.get("page") or update.download_page())
+            return
         # 源码运行、又没有安装包地址：只能打开下载页
         if patch.install_root() is None and (is_portable() or not self._update_info.get("url")):
-            webbrowser.open(cloud.site())
+            webbrowser.open(self._update_info.get("page") or cloud.site())
             return
         if self._busy():
             # 选英雄时也不更新：重启那几十秒正好错过选英雄界面，这局就认不出英雄（10-29 日志：1.1.2→1.1.3 更新后 48 局）
@@ -1410,31 +1413,40 @@ class MainWindow(QMainWindow):
         show_progress(self.update_progress, "下载完成，正在重启助手…", 1, 1)
         root = patch.install_root()
         try:
-            patch.launch_apply(root, changed, stale, self._update_info["version"], relaunch=str(root / "AramHex.exe"))
+            patch.launch_apply(root, changed, stale, self._update_info["version"], relaunch=str(root / EXE_NAME))
         except OSError as e:
             return self._update_failed(str(e))
         self.tray.quit()  # 退出让出文件；替换完自动重新打开
         hard_exit_later()
 
     def _offer_manual(self, reason: str, links: dict | None = None):
-        """更新没能在软件里完成：提示原因，按钮直接打开网盘下载（链接从官网读，每次发版会换）或官网下载区。"""
+        """更新没能在软件里完成：提示原因，提供网盘或 GitHub Release 下载页入口。"""
         self.update_progress.hide()
         self.btn_update.setEnabled(True)
         self.btn_update.setText("重试更新")
         links = links or {}
         pan = links.get("portable" if is_portable() else "setup")
+        page = (self._update_info or {}).get("page") or update.download_page()
         instructions = ("请下载便携版，解压到新目录；退出旧助手后，将旧目录的 userdata 文件夹复制到新目录以保留设置。"
                         if is_portable() else "请下载新版本，直接覆盖安装，设置会保留。")
         box = QMessageBox(QMessageBox.Information, "更新", f"{reason}\n{instructions}", parent=self)
-        b_pan = box.addButton("网盘下载", QMessageBox.AcceptRole)
-        b_site = box.addButton("官网下载", QMessageBox.ActionRole)
-        box.addButton("取消", QMessageBox.RejectRole)
-        box.setDefaultButton(b_pan)
-        box.exec()
-        if box.clickedButton() is b_pan:
-            webbrowser.open(pan or update.download_page())
-        elif box.clickedButton() is b_site:
-            webbrowser.open(update.download_page())
+        if pan:
+            b_pan = box.addButton("网盘下载", QMessageBox.AcceptRole)
+            b_site = box.addButton("官网下载" if official.available() else "GitHub 下载", QMessageBox.ActionRole)
+            box.addButton("取消", QMessageBox.RejectRole)
+            box.setDefaultButton(b_pan)
+            box.exec()
+            if box.clickedButton() is b_pan:
+                webbrowser.open(pan)
+            elif box.clickedButton() is b_site:
+                webbrowser.open(page)
+        else:
+            b_site = box.addButton("前往 GitHub 下载", QMessageBox.AcceptRole)
+            box.addButton("取消", QMessageBox.RejectRole)
+            box.setDefaultButton(b_site)
+            box.exec()
+            if box.clickedButton() is b_site:
+                webbrowser.open(page)
 
     def _install(self, path: str):
         show_progress(self.update_progress, "下载完成，正在启动安装程序…", 1, 1)

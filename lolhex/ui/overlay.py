@@ -3032,7 +3032,7 @@ class Overlay:
         self.panel.place(rect, in_client=grect is None)
 
 
-SINGLE_INSTANCE = "haidoubangshou-single-instance"
+SINGLE_INSTANCE = "braumbro-single-instance"
 
 
 def version_notice(settings) -> str | None:

@@ -21,8 +21,8 @@ def version_resource(root: Path):
     version = app_version(root)
     numbers = tuple(int(p) for p in version.split("."))
     numbers += (0,) * (4 - len(numbers))
-    text = {"FileDescription": "好哥们布隆", "FileVersion": version, "InternalName": "AramHex",
-            "OriginalFilename": "AramHex.exe", "ProductName": "AramHex", "ProductVersion": version}
+    text = {"FileDescription": "好哥们布隆", "FileVersion": version, "InternalName": "BraumBro",
+            "OriginalFilename": "BraumBro.exe", "ProductName": "好哥们布隆 (BraumBro)", "ProductVersion": version}
     return VSVersionInfo(
         ffi=FixedFileInfo(filevers=numbers, prodvers=numbers, mask=0x3F, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
         kids=[StringFileInfo([StringTable("080404B0", [StringStruct(k, v) for k, v in text.items()])]),

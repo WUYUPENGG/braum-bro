@@ -9,11 +9,12 @@ import sys
 import time
 import traceback
 
-DOWNLOAD_PAGE = "https://github.com/czgreat/aramhex/releases"
+DOWNLOAD_PAGE = "https://github.com/WUYUPENGG/braum-bro/releases"
 
 
 def _crash_log(text: str) -> str:
-    base = os.environ.get("ARAMHEX_HOME") or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "AramHex")
+    base = (os.environ.get("BRAUMBRO_HOME") or os.environ.get("ARAMHEX_HOME")
+            or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "BraumBro"))
     if os.path.isfile(os.path.join(os.path.dirname(sys.executable), "portable.txt")):
         base = os.path.join(os.path.dirname(sys.executable), "userdata")
     try:

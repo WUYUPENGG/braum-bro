@@ -4,21 +4,21 @@
 #endif
 ; 程序目录和输出目录可以从外面指定：正式包是在别处打好、签过名的目录（见 packaging/package.ps1）
 #ifndef Dist
-  #define Dist "..\build\dist\AramHex"
+  #define Dist "..\build\dist\BraumBro"
 #endif
 #ifndef OutDir
   #define OutDir "..\build\installer"
 #endif
 
 [Setup]
-AppId={{1107079E-6C48-46FD-938D-04B1C3EA9A72}
+AppId={{8F4C2A6E-9B7D-4E53-A1C8-5D3E7F2B4A91}
 AppName=好哥们布隆
 AppVersion={#AppVersion}
-AppPublisher=czgreat
-AppPublisherURL=https://github.com/czgreat/aramhex
-AppSupportURL=https://github.com/czgreat/aramhex/issues
-AppUpdatesURL=https://github.com/czgreat/aramhex/releases
-DefaultDirName={localappdata}\Programs\AramHex
+AppPublisher=WUYUPENGG
+AppPublisherURL=https://github.com/WUYUPENGG/braum-bro
+AppSupportURL=https://github.com/WUYUPENGG/braum-bro/issues
+AppUpdatesURL=https://github.com/WUYUPENGG/braum-bro/releases
+DefaultDirName={localappdata}\Programs\BraumBro
 DefaultGroupName=好哥们布隆
 ; 装到用户目录，不需要管理员权限；始终"只为当前用户安装"（卸载信息写在 HKCU），在线更新才能改「应用」列表里的版本号
 PrivilegesRequired=lowest
@@ -26,12 +26,12 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
 OutputDir={#OutDir}
-OutputBaseFilename=AramHex-Setup-{#AppVersion}
+OutputBaseFilename=BraumBro-Setup-{#AppVersion}
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
 UninstallDisplayName=好哥们布隆
-UninstallDisplayIcon={app}\AramHex.exe
+UninstallDisplayIcon={app}\BraumBro.exe
 SetupIconFile=lolhex.ico
 #ifdef Terms
 LicenseFile={#Terms}
@@ -62,24 +62,24 @@ Type: filesandordirs; Name: "{app}\_internal"
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Icons]
-Name: "{group}\好哥们布隆"; Filename: "{app}\AramHex.exe"
+Name: "{group}\好哥们布隆"; Filename: "{app}\BraumBro.exe"
 Name: "{group}\卸载好哥们布隆"; Filename: "{uninstallexe}"
-Name: "{userdesktop}\好哥们布隆"; Filename: "{app}\AramHex.exe"; Tasks: desktopicon
+Name: "{userdesktop}\好哥们布隆"; Filename: "{app}\BraumBro.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\AramHex.exe"; Description: "立即启动"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\BraumBro.exe"; Description: "立即启动"; Flags: nowait postinstall skipifsilent
 ; 助手里点「立即更新」走的是 /SILENT：装完自动重新打开
-Filename: "{app}\AramHex.exe"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\BraumBro.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 ; 覆盖旧版卸载日志里带相同 RunOnceId 的条目。实际清理在下面按安装路径执行。
-Filename: "{cmd}"; Parameters: "/d /c exit /b 0"; Flags: runhidden; RunOnceId: "KillAramHex"
+Filename: "{cmd}"; Parameters: "/d /c exit /b 0"; Flags: runhidden; RunOnceId: "KillBraumBro"
 
 [Code]
 const
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
-procedure CloseInstalledAramHex(const ExePath: String);
+procedure CloseInstalledBraumBro(const ExePath: String);
 var
   Locator, Service, Processes, Process, ProcessPath: Variant;
   I: Integer;
@@ -87,7 +87,7 @@ begin
   try
     Locator := CreateOleObject('WbemScripting.SWbemLocator');
     Service := Locator.ConnectServer('.', 'root\CIMV2');
-    Processes := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''AramHex.exe''');
+    Processes := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''BraumBro.exe''');
     for I := 0 to Processes.Count - 1 do
     begin
       Process := Processes.ItemIndex(I);
@@ -97,12 +97,12 @@ begin
         if CompareText(ProcessPath, ExePath) = 0 then
         begin
           if Process.Terminate(0) <> 0 then
-            Log('Could not close AramHex at the installed path.');
+            Log('Could not close BraumBro at the installed path.');
         end;
       end;
     end;
   except
-    Log('Could not check running AramHex processes.');
+    Log('Could not check running BraumBro processes.');
   end;
 end;
 
@@ -110,17 +110,17 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ExePath, Command: String;
 begin
-  ExePath := ExpandConstant('{app}\AramHex.exe');
+  ExePath := ExpandConstant('{app}\BraumBro.exe');
   if CurUninstallStep = usUninstall then
-    CloseInstalledAramHex(ExePath);
+    CloseInstalledBraumBro(ExePath);
   if CurUninstallStep = usPostUninstall then
   begin
-    if RegQueryStringValue(HKCU, RunKey, 'AramHex', Command) then
+    if RegQueryStringValue(HKCU, RunKey, 'BraumBro', Command) then
     begin
       if CompareText(Command, '"' + ExePath + '" --minimized') = 0 then
       begin
-        if not RegDeleteValue(HKCU, RunKey, 'AramHex') then
-          Log('Could not remove the installed AramHex startup value.');
+        if not RegDeleteValue(HKCU, RunKey, 'BraumBro') then
+          Log('Could not remove the installed BraumBro startup value.');
       end;
     end;
   end;
