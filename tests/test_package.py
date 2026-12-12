@@ -16,7 +16,7 @@ def test_portable_packaging_handles_literal_paths_and_preserves_previous_output(
     dist = tmp_path / "frozen [1]"
     internal = dist / "_internal"
     internal.mkdir(parents=True)
-    (dist / "AramHex.exe").write_bytes(b"placeholder executables are allowed for test builds")
+    (dist / "BraumBro.exe").write_bytes(b"placeholder executables are allowed for test builds")
     data = internal / "payload.bin"
     data.write_bytes(b"contents of the frozen directory")
     out = tmp_path / "release"
@@ -31,9 +31,9 @@ def test_portable_packaging_handles_literal_paths_and_preserves_previous_output(
 
     first = subprocess.run(command, env=env, capture_output=True, timeout=60)
     assert first.returncode == 0, first.stderr
-    archive = out / "AramHex-Portable-1.3.0-test.1.zip"
+    archive = out / "BraumBro-Portable-1.3.0-test.1.zip"
     with ZipFile(archive) as bundle:
-        assert bundle.read("AramHex-1.3.0-test.1/_internal/payload.bin") == data.read_bytes()
+        assert bundle.read("BraumBro-1.3.0-test.1/_internal/payload.bin") == data.read_bytes()
     previous = archive.read_bytes()
 
     checksum = out / "SHA256SUMS.txt"

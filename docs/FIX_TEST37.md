@@ -2,7 +2,7 @@
 
 - **日期**：2026-12-12
 - **所在分支**：`feat/apple-ui-contract-preview`
-- **基线版本 / 目标标签**：`1.3.0-test.36` (`41d408d`) → **`test.37`**（新主仓库：`https://github.com/WUYUPENGG/braum-bro`）
+- **基线版本 / 目标标签**：`1.3.0-test.36` (`41d408d`) → **`test.38`**（新主仓库：`https://github.com/WUYUPENGG/braum-bro`；`test.37` 在 Windows CI 上命中仅限 PowerShell 7 的 `tests/test_package.py` 旧 `AramHex.exe` 断言失败未发包，修复后按不复用标签规则顺延至 `test.38`）
 - **实机反馈来源**：用户反馈两点问题并决定整体迁移到独立新仓库：
   1. 在 APP 设置页点击「检查更新」时提示「这不是官方安装包，不会自动更新」；
   2. 现有 APP 的程序名、安装包/便携包名、文件属性、安装目录与自启项等仍显示旧名 `AramHex`；
