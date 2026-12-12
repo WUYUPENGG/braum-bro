@@ -1014,43 +1014,72 @@ class ShopLayer(_Layer):
         self._anim_phase: float = 0.0
         self._anim_t0: float = time.monotonic()
         self._has_hot_slot: bool = False
+        self._lock_started: dict[tuple, float] = {}
+        self._anim_region = QRegion()
         self._last_sig = None
         self._anim_timer = QTimer(self)
-        self._anim_timer.setInterval(33)
+        self._anim_timer.setTimerType(Qt.PreciseTimer)
         self._anim_timer.timeout.connect(self._on_anim_tick)
 
     def hideEvent(self, e):
         self._anim_timer.stop()
         self._has_hot_slot = False
+        self._lock_started.clear()
+        self._anim_region = QRegion()
         self._last_sig = None
         super().hideEvent(e)
 
-    def _sync_anim_timer(self) -> None:
-        want = (
-            self.isVisible()
-            and not self.low_power_mode
-            and self.frame_style != "classic"
-            and self._has_hot_slot
-        )
-        if want:
-            if not self._anim_timer.isActive():
-                self._anim_t0 = time.monotonic()
-                self._anim_timer.start()
-        elif self._anim_timer.isActive():
+    @staticmethod
+    def _slot_key(slot: dict) -> tuple:
+        # Recognition order and screen coordinates can change between samples.
+        return (slot.get("item_id") or tuple(slot.get("box") or ()), slot.get("rule_id"),
+                bool(slot.get("is_next")), bool(slot.get("is_starter")))
+
+    def _lock_progress(self, key: tuple, now: float) -> float:
+        start = self._lock_started.get(key)
+        if start is None:
+            return 1.0
+        return min(1.0, (now - start) / frame_styles.LOCK_SECONDS)
+
+    def _sync_anim_timer(self, targets: set[tuple]) -> None:
+        self._has_hot_slot = bool(targets)
+        if not self.isVisible() or self.low_power_mode or self.frame_style == "classic" or not targets:
             self._anim_timer.stop()
+            self._lock_started.clear()
+            return
+
+        now = time.monotonic()
+        if self.frame_style == "tactical":
+            self._lock_started = {key: self._lock_started.get(key, now) for key in targets}
+            if all(self._lock_progress(key, now) >= 1 for key in targets):
+                if self._anim_timer.isActive():
+                    self._on_anim_tick()
+                return
+        else:
+            self._lock_started.clear()
+
+        interval = 33 if self.frame_style == "freljord" else 16
+        if self._anim_timer.interval() != interval:
+            self._anim_timer.setInterval(interval)
+        if not self._anim_timer.isActive():
+            self._anim_t0 = now
+            self._anim_phase = 0.0
+            self._anim_timer.start()
 
     def _on_anim_tick(self) -> None:
-        if (
-            not self.isVisible()
-            or self.low_power_mode
-            or self.frame_style == "classic"
-            or not self.shop
-            or not self._has_hot_slot
-        ):
+        if (not self.isVisible() or self.low_power_mode or self.frame_style == "classic"
+                or not self.shop or not self._has_hot_slot):
             self._anim_timer.stop()
             return
-        self._anim_phase = ((time.monotonic() - self._anim_t0) * 0.45) % 1.0
-        self.update()
+        now = time.monotonic()
+        if self.frame_style == "tactical":
+            if all(self._lock_progress(key, now) >= 1 for key in self._lock_started):
+                self._anim_timer.stop()
+        else:
+            period = 1 / 0.45 if self.frame_style == "freljord" else frame_styles.SHOP_CYCLE_SECONDS
+            self._anim_phase = ((now - self._anim_t0) / period) % 1.0
+        if not self._anim_region.isEmpty():
+            self.update(self._anim_region)
 
     def update_from(self, snap: dict, rect, hwnd: int = 0) -> None:
         settings = snap.get("settings") or {}
@@ -1064,6 +1093,7 @@ class ShopLayer(_Layer):
         ):
             self._anim_timer.stop()
             self._has_hot_slot = False
+            self._lock_started.clear()
             self._last_sig = None
             self.shop = None
             self.hide()
@@ -1074,20 +1104,22 @@ class ShopLayer(_Layer):
         opacity = int(settings.get("overlay_opacity", 85))
         self.bg_alpha = max(100, min(255, int(round(opacity * 2.55))))
         self._place(rect, hwnd)
-        self._has_hot_slot = any(
-            isinstance(s, dict)
-            and not s.get("skipped")
-            and not s.get("owned")
+        targets = {
+            self._slot_key(s) for s in shop["slots"]
+            if isinstance(s, dict) and len(s.get("box") or ()) == 4
+            and not s.get("skipped") and not s.get("owned")
             and (s.get("is_next") or s.get("is_starter") or s.get("source") == "rule")
-            for s in (shop.get("slots") or ())
-        ) or bool(isinstance(shop.get("nav_hint"), dict) and shop["nav_hint"].get("target_box"))
+        }
+        nav = shop.get("nav_hint")
+        if isinstance(nav, dict) and nav.get("text") and nav.get("target_box"):
+            targets.add(("nav", nav["text"]))
         # 忽略每 240ms 变化的 timing_ms，避免画面无变化时触发无意义重绘引起视觉微闪
         cur_sig = (self.frame_style, self.low_power_mode, {k: v for k, v in shop.items() if k != "timing_ms"})
         if cur_sig != self._last_sig:
             self._last_sig = cur_sig
             self.shop = shop
             self.update()
-        self._sync_anim_timer()
+        self._sync_anim_timer(targets)
 
     @staticmethod
     def _counter_badge(slot: dict) -> str:
@@ -1144,6 +1176,8 @@ class ShopLayer(_Layer):
             win.set_drawn(type(self).__name__, [])
             return
         drawn = []
+        region = QRegion()
+        now = time.monotonic()
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.TextAntialiasing)
@@ -1202,7 +1236,14 @@ class ShopLayer(_Layer):
             frame = QRect(int(x0) - 2, int(y0) - 2, int(pw) + 4, int(ph) + 4)
             is_hot = (is_next or is_starter or is_rule) and not is_owned
             is_iridescent = is_next or (is_rule and str(s.get("rule_id") or "").startswith("augment_"))
-            slot_phase = self._anim_phase + slot_idx * 0.14
+            # Keep a stable offset when recognition reorders the same items.
+            item = str(s.get("item_id") or "")
+            offset = int(item) % 7 if item.isdecimal() else slot_idx
+            slot_phase = self._anim_phase + offset * 0.14
+            if is_hot:
+                region |= QRegion(frame.adjusted(-10, -10, 10, 10))
+                if self.frame_style == "tactical":
+                    slot_phase = self._lock_progress(self._slot_key(s), now)
             frame_styles.paint_shop_slot_frame(
                 p,
                 frame,
@@ -1212,7 +1253,7 @@ class ShopLayer(_Layer):
                 iridescent=is_iridescent,
                 owned=is_owned,
                 phase=slot_phase,
-                animated=animated,
+                animated=animated and is_hot,
             )
             # 只把四条边框登记为遮罩，中心图标留给后续识别读取
             drawn += [
@@ -1232,7 +1273,8 @@ class ShopLayer(_Layer):
             elif order is not None and not is_next and pick is not None:
                 stat = f" {int(round(pick * 100))}%"
             label = badge_txt + stat
-            tag_rect = QRect(int(x0 - 6), int(y1 + 2), int(pw + 12), int(px * 1.55))
+            gap = 4 if is_hot and self.frame_style in ("prismatic", "hextech", "tactical") else 2
+            tag_rect = QRect(int(x0 - 6), int(y1 + gap), int(pw + 12), int(px * 1.55))
             frame_styles.paint_shop_tag_pill(
                 p,
                 tag_rect,
@@ -1242,7 +1284,7 @@ class ShopLayer(_Layer):
                 hot=is_hot,
                 owned=is_owned,
                 phase=slot_phase,
-                animated=animated,
+                animated=animated and is_hot,
             )
             p.setPen(border)
             p.drawText(tag_rect, Qt.AlignCenter, QFontMetrics(font).elidedText(label, Qt.ElideRight, tag_rect.width() - 4))
@@ -1260,6 +1302,9 @@ class ShopLayer(_Layer):
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(74, 222, 128, 30))
                 p.drawRoundedRect(t_rect, 6, 6)
+                region |= QRegion(t_rect.adjusted(-10, -10, 10, 10))
+                nav_phase = (self._lock_progress(("nav", nav["text"]), now)
+                             if self.frame_style == "tactical" else self._anim_phase)
                 frame_styles.paint_shop_slot_frame(
                     p,
                     t_rect,
@@ -1268,7 +1313,7 @@ class ShopLayer(_Layer):
                     hot=True,
                     iridescent=True,
                     owned=False,
-                    phase=self._anim_phase,
+                    phase=nav_phase,
                     animated=animated,
                 )
                 drawn.append(t_rect)
@@ -1301,6 +1346,7 @@ class ShopLayer(_Layer):
                 drawn.append(banner)
 
         p.end()
+        self._anim_region = region
         self._publish(drawn, dpr)
 
 

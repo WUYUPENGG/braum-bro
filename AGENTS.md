@@ -133,6 +133,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
+| `docs/FIX_TEST39_SHOP.md` | 商店双星环流、羽翼冠冕与瞬时锁定接入及 Qt 离屏验收（未发布） |
 | `docs/FIX_TEST39_SETTINGS.md` | 设置页段位查询重叠修复、日志包分支合并与官网本地联调（未发布） |
 | `docs/FIX_TEST39.md` | 日志导出与复制反馈摘要、官网仓库迁移和教程联调（基线 `test.38`，未发布） |
 | `docs/FIX_TEST37.md` | **修复与仓库迁移记录（`test.37`）**：全面切换至新仓库 `WUYUPENGG/braum-bro` 与 **好哥们布隆（BraumBro）** 品牌（EXE/产物名/独立 AppId/配置平滑迁移），移除上游闭源更新门禁实现直连 GitHub Releases 检查更新，并恢复 `release.yml` 双包正式发版 |

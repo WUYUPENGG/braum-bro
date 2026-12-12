@@ -502,7 +502,7 @@ class MainWindow(QMainWindow):
             max(0, self.set_frame_style.findData(normalize_frame_style(getattr(s, "frame_style", "prismatic"))))
         )
         self.set_frame_style.setToolTip(
-            "切换局内商店装备框选与海克斯三选一标注框的《英雄联盟》主题视觉风格；开启低配省电模式时自动使用静态边框以省电。"
+            "切换商店推荐框与海克斯三选一标注风格。\n商店重点推荐可选双星环流、羽翼冠冕或瞬时锁定。低配省电模式使用静态边框。"
         )
         self.set_badge = QComboBox()
         for code, name in BADGE_POSITIONS:

@@ -22,6 +22,7 @@ import math
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
+    QConicalGradient,
     QLinearGradient,
     QPainter,
     QPainterPath,
@@ -30,10 +31,10 @@ from PySide6.QtGui import (
 )
 
 FRAME_STYLES: tuple[tuple[str, str], ...] = (
-    ("prismatic", "棱彩圣殿（默认 · 悬浮能量爪）"),
-    ("hextech", "海克斯精工（暗金切角 · 棱钻）"),
+    ("prismatic", "棱彩圣殿（默认 · 双星环流）"),
+    ("hextech", "海克斯精工（羽翼冠冕）"),
     ("freljord", "极地霜刻（冰棱护角 · 星芒）"),
-    ("tactical", "战术战徽（断边准星 · 低干扰）"),
+    ("tactical", "战术战徽（瞬时锁定）"),
     ("classic", "极简经典（单线磨砂）"),
 )
 
@@ -158,6 +159,126 @@ def _paint_classic_glass(
 # 商店装备选取框 & 底部铭牌（图标中心 100% 透明不遮挡）
 # ---------------------------------------------------------------------------
 
+SHOP_CYCLE_SECONDS = 2.4
+LOCK_SECONDS = 0.68
+
+
+def _flare(p: QPainter, point: QPointF, color: QColor, size: float) -> None:
+    p.save()
+    p.translate(point)
+    p.scale(size, size)
+    halo = QRadialGradient(0, 0, 1.75)
+    halo.setColorAt(0, QColor(255, 255, 255, 235))
+    halo.setColorAt(0.3, _rgba(color, 156))
+    halo.setColorAt(1, _rgba(color, 0))
+    p.setPen(Qt.NoPen)
+    p.setBrush(halo)
+    p.drawEllipse(QPointF(), 1.75, 1.75)
+    star = QPainterPath(QPointF(0, -1))
+    star.cubicTo(0.1, -0.13, 0.13, -0.1, 1, 0)
+    star.cubicTo(0.13, 0.1, 0.1, 0.13, 0, 1)
+    star.cubicTo(-0.1, 0.13, -0.13, 0.1, -1, 0)
+    star.cubicTo(-0.13, -0.1, -0.1, -0.13, 0, -1)
+    p.fillPath(star, QColor(248, 255, 255))
+    p.restore()
+
+
+def _paint_orbit(p: QPainter, rect: QRectF, color: QColor, phase: float) -> None:
+    side = min(rect.width(), rect.height())
+    radius = side / 6
+    scale = min(1.6, side / 30)
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    path.setCachingEnabled(True)
+    center = rect.center()
+    # Locate the stars by distance, keeping their speed constant across rounded corners.
+    head = path.pointAtPercent(path.percentAtLength(phase * path.length()))
+    angle = math.degrees(math.atan2(center.y() - head.y(), head.x() - center.x()))
+    # Qt sweeps counterclockwise from the head. Duplicate the falloff half a turn away.
+    tail = QConicalGradient(center, angle)
+    core = QConicalGradient(center, angle)
+    for offset in (0.0, 0.5):
+        for pos, alpha in ((0, 255), (0.07, 224), (0.17, 110), (0.26, 26),
+                           (0.33, 0), (0.45, 0), (0.48, 144), (0.5, 255)):
+            tail.setColorAt(offset + pos, _rgba(color, alpha))
+        for pos, alpha in ((0, 255), (0.06, 173), (0.15, 0), (0.48, 0), (0.5, 255)):
+            core.setColorAt(offset + pos, QColor(245, 255, 255, alpha))
+
+    p.strokePath(path, QPen(QColor(0, 18, 29, 215), 2.4))
+    p.strokePath(path, QPen(_rgba(color, 228), max(1.4, 1.15 * scale)))
+    # Layer complete strokes so individual line caps never break the trail.
+    base_opacity = p.opacity()
+    for width, opacity in ((6.3, 0.045), (5.1, 0.07), (4.1, 0.11), (3.2, 0.18),
+                           (2.55, 0.29), (1.9, 0.75)):
+        p.setOpacity(base_opacity * opacity)
+        p.strokePath(path, QPen(tail, width * scale))
+    p.setOpacity(base_opacity)
+    p.strokePath(path, QPen(core, 1.05 * scale))
+    pulse = 0.15 * math.sin(phase * math.tau)
+    _flare(p, head, color, (2.45 + pulse) * scale)
+    _flare(p, center * 2 - head, color, (2.45 - pulse) * scale)
+
+
+def _paint_crown(p: QPainter, rect: QRectF, color: QColor, phase: float) -> None:
+    p.translate(rect.center())
+    p.scale(rect.width() / 30, rect.height() / 30)
+    breath = 0.5 - 0.5 * math.cos(phase * math.tau)
+    metal = QLinearGradient(0, -18, 0, 15)
+    gold = QColor(255, 233, 172)
+    for pos, shade in ((0, gold), (0.14, color), (0.5, color.darker(143)), (0.85, color), (1, gold)):
+        metal.setColorAt(pos, shade)
+    path = _chamfer_path(QRectF(-15, -15, 30, 30), 3.5)
+    p.strokePath(path, QPen(_rgba(color, 66), 3.4))
+    p.strokePath(path, QPen(metal, 1.6))
+    for direction in (-1, 1):
+        p.save()
+        p.scale(direction, 1)
+        wing = QPainterPath()
+        for points in (
+            [(1, -15), (16, -17 - breath), (11, -14), (5, -14)],
+            [(13.5, -11), (18 + breath, -15), (15, -4)],
+            [(14.5, -5), (17.5, -9 + breath), (15, 1)],
+            [(15, 6), (16, 11), (11, 16), (6, 15), (12, 13)],
+        ):
+            wing.moveTo(*points[0])
+            for point in points[1:]:
+                wing.lineTo(*point)
+            wing.closeSubpath()
+        p.fillPath(wing, metal)
+        p.restore()
+    stone = QPointF(0, -15 - 0.7 * breath)
+    gem = _diamond_path(stone.x(), stone.y(), 3.5, 3.1)
+    p.fillPath(gem, color.darker(125))
+    p.strokePath(gem, QPen(gold, 0.8))
+    _flare(p, stone, color, 1.1 + breath)
+
+
+def _paint_lock(p: QPainter, rect: QRectF, color: QColor, progress: float) -> None:
+    u = 1 - (1 - progress) ** 3
+    pulse = math.exp(-(((progress - 0.46) / 0.26) ** 2))
+    outer = 1.95 * (1 - u) - 0.56 * math.sin(math.pi * u) ** 2
+    p.translate(rect.center())
+    p.scale(rect.width() / 30, rect.height() / 30)
+    path = _chamfer_path(QRectF(-15, -15, 30, 30), 3)
+    p.strokePath(path, QPen(_rgba(color, 145), 0.75))
+    p.strokePath(path, QPen(QColor(255, 255, 255, int(245 * pulse)), 1.4))
+    for _ in range(4):
+        corner = QPainterPath()
+        edge = 15 + outer
+        arm = 3.5 + 5 * u
+        corner.moveTo(edge - arm, edge)
+        corner.lineTo(edge - 3, edge)
+        corner.lineTo(edge, edge - 3)
+        corner.lineTo(edge, edge - arm)
+        for shade, width in ((_rgba(color, 75), 3.2), (color, 2), (QColor(230, 255, 255, 165), 0.7)):
+            p.strokePath(corner, QPen(shade, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        marker = QPainterPath(QPointF(15, -2))
+        marker.lineTo(13, 0)
+        marker.lineTo(15, 2)
+        p.fillPath(marker, color)
+        p.rotate(90)
+
+
 def paint_shop_slot_frame(
     p: QPainter,
     frame: QRect,
@@ -172,6 +293,8 @@ def paint_shop_slot_frame(
 ) -> None:
     """绘制商店装备外框；严格不填充中心，确保 ItemIconBank 读取无干扰。"""
     st = normalize_frame_style(style)
+    if frame.isEmpty():
+        return
     rf = QRectF(frame)
     p.save()
     p.setBrush(Qt.NoBrush)
@@ -186,29 +309,27 @@ def paint_shop_slot_frame(
     pulse = (0.5 + 0.5 * math.sin(ph * math.tau)) if animated else 0.72
     arm = max(7.0, min(14.0, min(rf.width(), rf.height()) * 0.23))
 
-    if st == "prismatic":
-        breathe = (math.sin(ph * math.tau) * 1.4) if (hot and animated) else 0.0
-        outer = rf.adjusted(-2.0 - breathe, -2.0 - breathe, 2.0 + breathe, 2.0 + breathe)
-        grad = _prismatic_gradient(outer, border, ph, iridescent=(hot and iridescent))
+    if hot and not owned and st == "prismatic":
+        _paint_orbit(p, rf, border.lighter(111) if iridescent else border, ph)
+    elif hot and not owned and st == "hextech":
+        _paint_crown(p, rf, border, ph)
+    elif hot and not owned and st == "tactical":
+        _paint_lock(p, rf, border, max(0.0, min(1.0, phase)) if animated else 1.0)
+    elif st == "prismatic":
+        outer = rf.adjusted(-2.0, -2.0, 2.0, 2.0)
+        grad = _prismatic_gradient(outer, border, ph, iridescent=False)
         tether_path = _chamfer_path(rf, 5.0)
 
-        # 1. 外围柔和棱彩光晕（仅主推/联动/针对装备）
-        if hot:
-            p.setPen(QPen(_rgba(border, int(62 + 34 * pulse)), 5.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.drawPath(tether_path)
-
-        # 2. 贴边斜切主框：锚定语义主色（绿=首件/紫=海克斯联动/琥珀=针对装），保证 0.2s 扫一眼绝不串色
         tether_grad = QLinearGradient(rf.topLeft(), rf.bottomRight())
         tether_grad.setColorAt(0.0, border.lighter(118) if not owned else _rgba(border, 170))
         tether_grad.setColorAt(0.5, border if not owned else _rgba(border, 170))
         tether_grad.setColorAt(1.0, border.lighter(110) if not owned else _rgba(border, 160))
-        tether_pen = QPen(tether_grad, 2.0 if hot else 1.5)
+        tether_pen = QPen(tether_grad, 1.5)
         tether_pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(tether_pen)
         p.drawPath(tether_path)
 
-        # 3. 四角悬浮能量爪（与装备槽外缘留 2px 呼吸缝隙）：承载全息棱彩虹彩旋转光效
-        claw_pen = QPen(grad if not owned else _rgba(border, 185), 2.6 if hot else 1.8)
+        claw_pen = QPen(grad if not owned else _rgba(border, 185), 1.8)
         claw_pen.setCapStyle(Qt.RoundCap)
         claw_pen.setJoinStyle(Qt.RoundJoin)
         p.setPen(claw_pen)
@@ -217,31 +338,14 @@ def paint_shop_slot_frame(
         _draw_corner_claw(p, outer.right(), outer.bottom(), -1.0, -1.0, arm, 3.0)
         _draw_corner_claw(p, outer.left(), outer.bottom(), 1.0, -1.0, arm, 3.0)
 
-        # 4. 沿边框外环游走的棱彩星光（绝不穿过图标中心）
-        if hot and animated:
-            for offset in (0.0, 0.5):
-                pt = _perimeter_point(rf, (ph * 0.55 + offset) % 1.0)
-                rad = 7.5
-                rg = QRadialGradient(pt, rad)
-                rg.setColorAt(0.0, QColor(255, 255, 255, 235))
-                rg.setColorAt(0.4, _rgba(border, 195))
-                rg.setColorAt(1.0, QColor(255, 255, 255, 0))
-                p.setPen(Qt.NoPen)
-                p.setBrush(rg)
-                p.drawEllipse(pt, rad, rad)
-
     elif st == "hextech":
         path = _chamfer_path(rf, 6.0)
-        if hot:
-            p.setPen(QPen(_rgba(border, int(48 + 30 * pulse)), 4.5))
-            p.drawPath(path)
-
         grad = QLinearGradient(rf.topLeft(), rf.bottomRight())
         grad.setColorAt(0.0, QColor(240, 230, 210) if not owned else _rgba(border, 180))
         grad.setColorAt(0.35, border)
         grad.setColorAt(0.7, QColor(200, 170, 110))
         grad.setColorAt(1.0, border)
-        p.setPen(QPen(grad if not owned else _rgba(border, 170), 2.1 if hot else 1.5))
+        p.setPen(QPen(grad if not owned else _rgba(border, 170), 1.5))
         p.drawPath(path)
 
         # 四角黄铜护角
@@ -263,16 +367,6 @@ def paint_shop_slot_frame(
             p.setPen(Qt.NoPen)
             p.setBrush(border)
             p.drawPath(_diamond_path(cx, ty, 2.6, 2.0))
-
-        if hot and animated:
-            pt = _perimeter_point(rf, (ph * 0.55) % 1.0)
-            rg = QRadialGradient(pt, 7.0)
-            rg.setColorAt(0.0, QColor(255, 255, 255, 235))
-            rg.setColorAt(0.4, _rgba(border, 190))
-            rg.setColorAt(1.0, QColor(255, 255, 255, 0))
-            p.setPen(Qt.NoPen)
-            p.setBrush(rg)
-            p.drawEllipse(pt, 7.0, 7.0)
 
     elif st == "freljord":
         path = _chamfer_path(rf, 7.0)
@@ -322,24 +416,16 @@ def paint_shop_slot_frame(
                 p.drawLine(QPointF(sx, sy - r), QPointF(sx, sy + r))
 
     elif st == "tactical":
-        lock = (abs(math.sin(ph * math.tau * 0.75)) * 1.5) if (hot and animated) else 0.0
-        tr = rf.adjusted(-lock, -lock, lock, lock)
-        dash = QPen(_rgba(border, 90 if hot else 55), 1.0, Qt.DashLine)
-        p.setPen(dash)
+        tr = rf
+        p.setPen(QPen(_rgba(border, 55), 1.0, Qt.DashLine))
         p.drawRect(rf)
-
-        arm_pen = QPen(_rgba(border, 185) if owned else border, 2.5 if hot else 1.8)
+        arm_pen = QPen(_rgba(border, 185) if owned else border, 1.8)
         arm_pen.setCapStyle(Qt.SquareCap)
         p.setPen(arm_pen)
         _draw_corner_claw(p, tr.left(), tr.top(), 1.0, 1.0, arm, 3.5)
         _draw_corner_claw(p, tr.right(), tr.top(), -1.0, 1.0, arm, 3.5)
         _draw_corner_claw(p, tr.right(), tr.bottom(), -1.0, -1.0, arm, 3.5)
         _draw_corner_claw(p, tr.left(), tr.bottom(), 1.0, -1.0, arm, 3.5)
-
-        if hot:
-            p.setPen(QPen(QColor(255, 255, 255, 220), 1.3))
-            cx = rf.center().x()
-            p.drawLine(QPointF(cx - 4.0, rf.top() - 2.0), QPointF(cx + 4.0, rf.top() - 2.0))
 
     p.restore()
 
@@ -383,8 +469,10 @@ def paint_shop_tag_pill(
         p.setPen(Qt.NoPen)
         p.setBrush(bg)
         p.drawRoundedRect(rf, rad, rad)
-        grad = _prismatic_gradient(rf, border, ph, iridescent=hot)
-        p.setPen(QPen(grad if not owned else _rgba(border, 145), 1.3 if hot else 1.0))
+        outline = _rgba(border, 145) if owned else _rgba(border, 195)
+        if not hot and not owned:
+            outline = _prismatic_gradient(rf, border, ph, iridescent=False)
+        p.setPen(QPen(outline, 1.0))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(rf.adjusted(0.6, 0.6, -0.6, -0.6), rad, rad)
 
