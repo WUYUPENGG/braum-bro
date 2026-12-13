@@ -12,8 +12,8 @@ from functools import lru_cache
 from html import escape
 import webbrowser
 
-from PySide6.QtCore import QPointF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -38,6 +38,7 @@ from .. import teammate_profile
 from ..data.icons import bundled_icons
 from ..vision import portraits
 from . import theme
+from .augment_card import AugmentCard, augment_pixmap
 from .herosearch import hero_completer
 
 RARITY_CN = {"prismatic": "棱彩", "gold": "黄金", "silver": "白银"}
@@ -160,136 +161,6 @@ def spell_pixmap(icons, spell_id: str | None, icon_url: str | None = None, size:
         if path:
             pm = QPixmap(path)
     return _round_pixmap(pm, size, radius) if not pm.isNull() else QPixmap()
-
-
-@lru_cache(maxsize=24)
-def _augment_placeholder(rarity: str, size: int, radius: int) -> QPixmap:
-    """海克斯图标下载前或离线时的棱彩/黄金/白银精致六角徽章占位图。"""
-    palettes = {
-        "prismatic": (QColor("#7C3AED"), QColor("#06B6D4"), QColor("#F5D0FE")),
-        "gold": (QColor("#B45309"), QColor("#F59E0B"), QColor("#FEF3C7")),
-        "silver": (QColor("#475569"), QColor("#94A3B8"), QColor("#F1F5F9")),
-    }
-    c0, c1, star = palettes.get(rarity, palettes["silver"])
-    out = QPixmap(size, size)
-    out.fill(Qt.transparent)
-    p = QPainter(out)
-    p.setRenderHint(QPainter.Antialiasing)
-    grad = QLinearGradient(0, 0, size, size)
-    grad.setColorAt(0.0, c0)
-    grad.setColorAt(1.0, c1)
-    path = QPainterPath()
-    path.addRoundedRect(1, 1, size - 2, size - 2, radius, radius)
-    p.fillPath(path, QBrush(grad))
-    p.setPen(QPen(star, 1.2))
-    cx, cy, r = size / 2.0, size / 2.0, size * 0.27
-    diamond = QPolygonF([
-        QPointF(cx, cy - r),
-        QPointF(cx + r, cy),
-        QPointF(cx, cy + r),
-        QPointF(cx - r, cy),
-    ])
-    p.setBrush(QBrush(star))
-    p.drawPolygon(diamond)
-    p.end()
-    return out
-
-
-@lru_cache(maxsize=1)
-def _bundled_augment_table() -> dict[str, str]:
-    import json
-    from pathlib import Path
-    p = Path(__file__).resolve().parent.parent / "data" / "augment_icons.json"
-    try:
-        d = json.loads(p.read_text(encoding="utf-8")).get("icons") or {}
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-@lru_cache(maxsize=512)
-def _bundled_augment_bytes(aug_id: str) -> bytes | None:
-    if not aug_id:
-        return None
-    b64 = _bundled_augment_table().get(str(aug_id))
-    if not b64:
-        return None
-    try:
-        return base64.b64decode(b64)
-    except (ValueError, TypeError):
-        return None
-
-
-def _colorize_augment_glyph(pm: QPixmap, rarity: str, size: int) -> QPixmap:
-    """将海克斯白底/浅色透明剪影着色为与游戏内一致的棱彩七彩虹光 / 耀金 / 亮银质感。"""
-    scaled = pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-    colored = QPixmap(scaled.size())
-    colored.fill(Qt.transparent)
-    p = QPainter(colored)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.drawPixmap(0, 0, scaled)
-    p.setCompositionMode(QPainter.CompositionMode_SourceIn)
-    grad = QLinearGradient(0, 0, scaled.width(), scaled.height())
-    if rarity == "prismatic":
-        # 还原游戏内棱彩海克斯的珍珠白→冰青→粉紫→淡金虹彩渐变
-        grad.setColorAt(0.00, QColor("#F8FAFF"))
-        grad.setColorAt(0.28, QColor("#7CE8FF"))
-        grad.setColorAt(0.62, QColor("#E08CFF"))
-        grad.setColorAt(0.85, QColor("#FFB4E6"))
-        grad.setColorAt(1.00, QColor("#FFE799"))
-    elif rarity == "gold":
-        # 还原游戏内黄金海克斯的亮金渐变
-        grad.setColorAt(0.00, QColor("#FFF7CC"))
-        grad.setColorAt(0.45, QColor("#F6C445"))
-        grad.setColorAt(1.00, QColor("#D08917"))
-    else:
-        # 还原游戏内白银海克斯的冷银白渐变
-        grad.setColorAt(0.00, QColor("#FFFFFF"))
-        grad.setColorAt(0.55, QColor("#CBD5E1"))
-        grad.setColorAt(1.00, QColor("#94A3B8"))
-    p.fillRect(colored.rect(), QBrush(grad))
-    p.end()
-    return colored
-
-
-def augment_pixmap(icons, aug_id: str | None, icon_url: str | None = None, rarity: str = "gold", size: int = 34, radius: int = 8) -> QPixmap:
-    """加载海克斯真实图标，按游戏内一致的「深黑曜石底 + 棱彩/黄金/白银发光图标与外框」绘制。"""
-    pm = QPixmap()
-    if aug_id:
-        raw = _bundled_augment_bytes(str(aug_id))
-        if raw:
-            pm.loadFromData(raw)
-    if pm.isNull() and aug_id and icons is not None:
-        path = icons.local("augment", str(aug_id), icon_url)
-        if path:
-            pm = QPixmap(path)
-    rar = rarity or "silver"
-    if not pm.isNull():
-        base = QPixmap(size, size)
-        base.fill(Qt.transparent)
-        # 与游戏内三选一卡片一致的深墨黑底板 + 稀有度亮边框
-        rim_map = {
-            "prismatic": (QColor("#0F131C"), QColor("#C084FC"), QColor("#67E8F9")),
-            "gold": (QColor("#14120C"), QColor("#F5C242"), QColor("#B46B0E")),
-            "silver": (QColor("#11161F"), QColor("#CBD5E1"), QColor("#64748B")),
-        }
-        bg_col, r0, r1 = rim_map.get(rar, rim_map["silver"])
-        p = QPainter(base)
-        p.setRenderHint(QPainter.Antialiasing)
-        clip = QPainterPath()
-        clip.addRoundedRect(0.5, 0.5, size - 1.0, size - 1.0, radius, radius)
-        p.fillPath(clip, QBrush(bg_col))
-        pad = max(3, size // 8)
-        glyph = _colorize_augment_glyph(pm, rar, size - pad * 2)
-        p.drawPixmap((size - glyph.width()) // 2, (size - glyph.height()) // 2, glyph)
-        rim_grad = QLinearGradient(0, 0, size, size)
-        rim_grad.setColorAt(0.0, r0)
-        rim_grad.setColorAt(1.0, r1)
-        p.setPen(QPen(QBrush(rim_grad), 1.6))
-        p.drawPath(clip)
-        p.end()
-        return base
-    return _augment_placeholder(rar, size, radius)
 
 
 def _icon_label(pm: QPixmap, size: int, fallback: str = "", tooltip: str = "") -> QLabel:
@@ -1157,7 +1028,7 @@ class BuildsBoard(QWidget):
                 tl.setContentsMargins(9, 7, 9, 7)
                 tl.setSpacing(8)
                 rar = a.get("rarity") or "silver"
-                pm = augment_pixmap(self.engine.icons, a.get("id"), a.get("icon"), rarity=rar, size=32, radius=7)
+                pm = augment_pixmap(self.engine.icons, a.get("id"), a.get("icon"), size=32)
                 tl.addWidget(_icon_label(pm, 32, a.get("name", ""), tip))
                 nv = QVBoxLayout()
                 nv.setSpacing(1)
@@ -1293,6 +1164,8 @@ class AugmentsBoard(QWidget):
         self._rarity = "all"
         self._augments: list[dict] = []
         self._hero_name = ""
+        self._low_power = False
+        self._cards = []
         self._show_win = True
         self._icons = None
         self._patch_meta: dict = {}
@@ -1337,26 +1210,28 @@ class AugmentsBoard(QWidget):
             if btn.style():
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
-        self._last_sig = None
         self._rebuild()
 
-    def set_data(self, hero_name: str, augments: list[dict], show_win: bool, icons=None, patch_meta: dict | None = None) -> None:
-        iv = getattr(icons, "version", 0) if icons is not None else 0
+    def set_data(self, hero_name: str, augments: list[dict], show_win: bool, icons=None, patch_meta: dict | None = None, low_power=False) -> None:
+        # Unrelated asynchronous downloads must not reset a flipped card.
+        iv = getattr(icons, "version", 0) if any(c.image.isNull() for c in self._cards) else None
         pm = patch_meta if isinstance(patch_meta, dict) else {}
         sig = (
             hero_name,
             len(augments),
-            self._rarity,
+            low_power,
             show_win,
             theme.current_mode(),
             iv,
-            pm.get("patch"),
-            pm.get("stats_lag"),
-            tuple((a.get("id"), a.get("name"), a.get("delta"), (a.get("patch_change") or {}).get("badge")) for a in augments[:12]),
+            pm.copy(),
+            tuple((a.get("id"), a.get("name"), a.get("delta"), a.get("desc"), a.get("icon"),
+                   a.get("tier"), a.get("rarity"), a.get("games"), a.get("sample"),
+                   a.get("win"), a.get("patch_change")) for a in augments),
         )
         if sig == self._last_sig:
             return
         self._last_sig = sig
+        self._low_power = low_power
         self._hero_name = hero_name
         self._augments = list(augments)
         self._show_win = show_win
@@ -1366,6 +1241,7 @@ class AugmentsBoard(QWidget):
 
     def _rebuild(self) -> None:
         _clear_layout(self._grid)
+        self._cards.clear()
         pm_meta = self._patch_meta or {}
         if pm_meta.get("patch") and (pm_meta.get("stats_lag") or pm_meta.get("augment_count")):
             if pm_meta.get("stats_lag"):
@@ -1398,53 +1274,41 @@ class AugmentsBoard(QWidget):
             self._grid.addWidget(theme.mark(QLabel("该稀有度暂无足够样本的推荐海克斯"), muted=True), 0, 0)
             return
         for idx, a in enumerate(rows[:12]):
-            card = _frame("augCard")
-            card.setMinimumHeight(54)
-            pc = a.get("patch_change") if isinstance(a.get("patch_change"), dict) else None
-            tip_parts = [str(a.get("name") or ""), str(a.get("desc") or "")]
-            if pc:
-                tip_parts.append(f"\n【{pc.get('badge', '版本改动')}】")
-                tip_parts.extend(str(ln) for ln in (pc.get("lines") or ()))
-                if pc.get("stats_lag") and pc.get("stats_lag_reason"):
-                    tip_parts.append(f"提示：{pc['stats_lag_reason']}")
-            tip = "\n".join(x for x in tip_parts if x).strip()
-            card.setToolTip(tip)
-            cl = QHBoxLayout(card)
-            cl.setContentsMargins(10, 8, 10, 8)
-            cl.setSpacing(8)
             rar = a.get("rarity") or "silver"
-            pm = augment_pixmap(self._icons, a.get("id"), a.get("icon"), rarity=rar, size=34, radius=7)
-            cl.addWidget(_icon_label(pm, 34, a.get("name", ""), tip))
-            r_kind = "prism" if rar == "prismatic" else "warn" if rar == "gold" else "muted"
-            nv = QVBoxLayout()
-            nv.setSpacing(1)
-            nv.addWidget(QLabel(f"<b>{escape(a.get('name') or '')}</b>"))
-            sub_parts = [RARITY_CN.get(rar, "海克斯")]
-            if a.get("tier"):
-                sub_parts.append(f"梯队 {a['tier']}")
-            if self._show_win and a.get("win") is not None:
-                sub_parts.append(f"胜率 {_pct(a['win'])}")
-            nv.addWidget(theme.mark(QLabel(" · ".join(sub_parts)), muted=True))
-            if pc:
-                p_dir = str(pc.get("direction") or "adjust")
-                p_col = {"nerf": theme.BAD, "buff": theme.GOOD, "new": theme.PRISM}.get(p_dir, theme.WARN)
-                p_ico = {"nerf": "⚠", "buff": "▲", "new": "✦"}.get(p_dir, "◆")
-                p_short = escape(str(pc.get("short") or "版本平衡调整"))
-                p_lag = "（数据延迟）" if pc.get("stats_lag") else ""
-                plab = QLabel(f"<span style='color:{p_col};font-size:11px'>{p_ico} {p_short}{p_lag}</span>")
-                plab.setTextFormat(Qt.RichText)
-                plab.setWordWrap(True)
-                nv.addWidget(plab)
-            cl.addLayout(nv, 1)
-            if pc and pc.get("badge"):
-                p_kind = {"nerf": "bad", "buff": "good", "new": "prism"}.get(str(pc.get("direction") or ""), "warn")
-                cl.addWidget(_chip(str(pc["badge"]), p_kind))
-            cl.addWidget(_chip(RARITY_CN.get(rar, "海克斯"), r_kind))
-            if a.get("delta") is not None:
-                delta = float(a["delta"])
-                d_kind = "good" if delta >= 1.0 else "accent" if delta >= 0 else "bad"
-                cl.addWidget(_chip(f"{delta:+.1f}%", d_kind))
-            self._grid.addWidget(card, idx // 2, idx % 2)
+            image = augment_pixmap(self._icons, a.get("id"), a.get("icon"), size=160)
+            eligible = a.get("delta") is not None and a.get("sample") != "low"
+            card = AugmentCard(a, image, RARITY_CN.get(rar, "海克斯"),
+                               best=idx == 0 and eligible, show_win=self._show_win,
+                               low_power=self._low_power)
+            note = a.get("patch_change") or {}
+            details = [card.name, str(a.get("desc") or ""), str(note.get("short") or "")]
+            details.extend(str(line) for line in note.get("lines") or ())
+            if note.get("stats_lag"):
+                details.append(str(note.get("stats_lag_reason") or "统计延迟"))
+            card.setToolTip("\n".join(filter(None, details)))
+            self._cards.append(card)
+        self._arrange()
+
+    def _column_count(self):
+        return 3 if self.width() >= 570 else 2 if self.width() >= 345 else 1
+
+    def _arrange(self):
+        columns = self._column_count()
+        self._columns = columns
+        ordered = self._cards.copy()
+        if columns == 3 and len(ordered) >= 3 and ordered[0].best:
+            ordered[:3] = [ordered[2], ordered[0], ordered[1]]
+        for card in ordered:
+            self._grid.removeWidget(card)
+        for index, card in enumerate(ordered):
+            featured = index == 1 and card.best
+            card.setFixedHeight(328 if featured else 308)
+            self._grid.addWidget(card, index // columns, index % columns, Qt.AlignBottom)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._cards and getattr(self, "_columns", None) != self._column_count():
+            self._arrange()
 
 
 class HeroRankingBoard(QWidget):

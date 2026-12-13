@@ -133,6 +133,7 @@ git ls-remote http://192.168.31.159:9980/wuyupeng/aramhex.git refs/heads/main | 
 
 | 文件 | 讲什么 |
 |---|---|
+| `docs/FIX_TEST40_AUGMENTS.md` | 海克斯官方原图、卡牌翻转与官网一致性验收，待 Windows 实机验证 |
 | `docs/FIX_TEST40.md` | 商店 P0 关店与增量识别优化，五道门禁与双模式离屏回放，待 Windows 实机验收 |
 | `docs/FIX_TEST39_SHOP.md` | 商店双星环流、羽翼冠冕与瞬时锁定接入及 Qt 离屏验收（未发布） |
 | `docs/FIX_TEST39_SETTINGS.md` | 设置页段位查询重叠修复、日志包分支合并与官网本地联调（未发布） |

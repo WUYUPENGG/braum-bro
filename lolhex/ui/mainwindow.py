@@ -16,7 +16,7 @@ from html import escape
 from importlib import resources
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtGui import QAction, QColor, QPainter, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGridLayout,
                                QHBoxLayout, QKeySequenceEdit, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox, QProgressBar, QScrollArea,
                                QPushButton, QSizePolicy, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
@@ -362,7 +362,7 @@ class MainWindow(QMainWindow):
         self.offer_advice.setWordWrap(True)
         l2.addWidget(self.offer_advice)
         grid = QGridLayout()
-        self.offer_cards, self.offer_frames = [], []
+        self.offer_cards, self.offer_frames, self.offer_icons = [], [], []
         for i in range(4):  # 第 4 格只在四选一时显示
             lab = QLabel()
             lab.setTextFormat(Qt.RichText)
@@ -370,9 +370,14 @@ class MainWindow(QMainWindow):
             lab.setAlignment(Qt.AlignTop)
             lab.setMinimumWidth(110)
             fr = _card()
-            _card_layout(fr).addWidget(lab)
+            box = _card_layout(fr)
+            icon = QLabel()
+            icon.setAlignment(Qt.AlignCenter)
+            self.offer_icons.append(icon)
+            box.addWidget(icon)
+            box.addWidget(lab)
             grid.addWidget(fr, 0, i)
-            fr.setVisible(i < 3)
+            fr.hide()
             self.offer_cards.append(lab)
             self.offer_frames.append(fr)
         l2.addLayout(grid)
@@ -1609,6 +1614,7 @@ class MainWindow(QMainWindow):
                 show_win,
                 icons=self.engine.icons,
                 patch_meta=p_meta,
+                low_power=self.engine.settings.low_power_mode,
             )
         if hasattr(self, "ranking_board") and self.tabs.currentIndex() == 3:
             self.ranking_board.refresh_from(snap)
@@ -1687,6 +1693,21 @@ class MainWindow(QMainWindow):
         # 每行一段、留点间距：图标行直接换行会上下贴在一起
         return "".join(f"<div style='margin:0 0 7px 0'>{line}</div>" for line in out)
 
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        if theme.current_mode() != "dark" or self.engine.settings.low_power_mode:
+            return
+        if not hasattr(self, "_landscape"):
+            self._landscape = QPixmap(str(resources.files("lolhex.data").joinpath("observatory.webp")))
+        if self._landscape.isNull():
+            return
+        size = self._landscape.size().scaled(self.size(), Qt.KeepAspectRatioByExpanding)
+        painter = QPainter(self)
+        painter.drawPixmap(self.width() - size.width(), (self.height() - size.height()) // 2,
+                           size.width(), size.height(), self._landscape)
+        painter.fillRect(self.rect(), QColor(3, 15, 27, 148))
+        painter.end()
+
     def _render_offer(self, ev, show_win, pending=None):
         frames = getattr(self, "offer_frames", ())
         if not ev:
@@ -1694,6 +1715,7 @@ class MainWindow(QMainWindow):
             for lab in self.offer_cards:
                 lab.setText("")
             for fr in frames:
+                fr.hide()
                 if hasattr(fr, "setProperty"):
                     fr.setProperty("best", False)
                     if fr.style():
@@ -1706,8 +1728,16 @@ class MainWindow(QMainWindow):
         self.offer_advice.setText(f"<b style='font-size:15px'>{advice}</b>"
                                   + (f"<br><span style='color:{theme.PRISM}'>{escape(pk)}</span>" if pk else ""))
         for i, fr in enumerate(frames):
-            fr.setVisible(i < max(3, len(ev["slots"])))
+            fr.setVisible(i < len(ev["slots"]))
         for idx, (lab, r) in enumerate(zip(self.offer_cards, ev["slots"])):
+            if idx < len(getattr(self, "offer_icons", ())):
+                icon = self.offer_icons[idx]
+                if pending and r["index"] < len(pending) and pending[r["index"]]:
+                    icon.hide()
+                else:
+                    pm = cards.augment_pixmap(self.engine.icons, r.get("augment_id"), r.get("icon"), size=48)
+                    icon.setPixmap(pm)
+                    icon.setVisible(not pm.isNull())
             is_best = r.get("verdict") == "best" and not (pending and r["index"] < len(pending) and pending[r["index"]])
             if idx < len(frames) and hasattr(frames[idx], "setProperty"):
                 frames[idx].setProperty("best", is_best)

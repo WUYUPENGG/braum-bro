@@ -21,6 +21,8 @@ datas += [("../lolhex/data/hero_icons.json", "lolhex/data")]  # 腾讯英雄头�
 datas += [("../lolhex/data/static_bundled.json", "lolhex/data")]  # 腾讯官方资料兜底（scripts/update_static.py）
 datas += [("../lolhex/data/hero_bundled.json", "lolhex/data")]  # 单英雄官方出装、加点兜底（同上）
 datas += [("../lolhex/data/item_icons.json", "lolhex/data")]  # 装备、召唤师技能图标兜底（同上）
+datas += [("../lolhex/data/augment_art.zip", "lolhex/data"),
+          ("../lolhex/data/observatory.webp", "lolhex/data")]
 datas += [("../lolhex/data/augment_icons.json", "lolhex/data")]  # 海克斯强化符文离线图标库
 datas += [("../lolhex/data/item_knowledge.json", "lolhex/data")]  # 独立出装与针对策略知识库（scripts/update_item_knowledge.py）
 datas += [("../lolhex/data/patch_notes_bundled.json", "lolhex/data")]  # 海克斯大乱斗版本公告离线兜底（scripts/fetch_patch_notes.py）
