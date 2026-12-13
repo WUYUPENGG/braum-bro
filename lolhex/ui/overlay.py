@@ -1021,12 +1021,22 @@ class ShopLayer(_Layer):
         self._anim_timer.setTimerType(Qt.PreciseTimer)
         self._anim_timer.timeout.connect(self._on_anim_tick)
 
-    def hideEvent(self, e):
+    def clear_shop(self) -> None:
+        if self.isVisible():
+            self.hide()
+        else:
+            self._clear_frame()
+
+    def _clear_frame(self) -> None:
+        self.shop = None
         self._anim_timer.stop()
         self._has_hot_slot = False
         self._lock_started.clear()
         self._anim_region = QRegion()
         self._last_sig = None
+
+    def hideEvent(self, e):
+        self._clear_frame()
         super().hideEvent(e)
 
     @staticmethod
@@ -1091,12 +1101,7 @@ class ShopLayer(_Layer):
             or not shop.get("slots")
             or rect is None
         ):
-            self._anim_timer.stop()
-            self._has_hot_slot = False
-            self._lock_started.clear()
-            self._last_sig = None
-            self.shop = None
-            self.hide()
+            self.clear_shop()
             return
         self.show_win = settings.get("show_winrate", True)
         self.frame_style = frame_styles.normalize_frame_style(settings.get("frame_style"))
@@ -1114,7 +1119,7 @@ class ShopLayer(_Layer):
         if isinstance(nav, dict) and nav.get("text") and nav.get("target_box"):
             targets.add(("nav", nav["text"]))
         # 忽略每 240ms 变化的 timing_ms，避免画面无变化时触发无意义重绘引起视觉微闪
-        cur_sig = (self.frame_style, self.low_power_mode, {k: v for k, v in shop.items() if k != "timing_ms"})
+        cur_sig = (self.frame_style, self.low_power_mode, self.show_win, self.bg_alpha, {k: v for k, v in shop.items() if k != "timing_ms"})
         if cur_sig != self._last_sig:
             self._last_sig = cur_sig
             self.shop = shop
@@ -2911,9 +2916,9 @@ class ControlPanel(QWidget):
 
 
 class _ShopSignalBridge(QObject):
-    """跨线程将引擎的商店开/关事件直推到 Qt 主线程，实现按 P 关店 <2ms 瞬时隐藏。"""
+    """Notify the GUI without passing mutable engine state across threads."""
 
-    changed = Signal(bool)
+    changed = Signal(int, float)
 
 
 class Overlay:
@@ -2935,45 +2940,53 @@ class Overlay:
         self.timer = QTimer()
         self.timer.timeout.connect(self._tick)
         self.timer.start(250)
-        # 商店开/关事件直推：关店时 <2ms 隐藏 ShopLayer，不再苦等定时轮询
         self._shop_bridge = _ShopSignalBridge()
-        self._shop_bridge.changed.connect(self._on_shop_state_changed, Qt.QueuedConnection)
-        if hasattr(engine, "add_shop_listener"):
-            engine.add_shop_listener(self._shop_bridge.changed.emit)
-        # 商店框选快速同步定时器（90ms 兜底）：仅在开店或需对齐窗口位置时运行
+        self._shop_bridge.changed.connect(self._tick_shop_fast, Qt.QueuedConnection)
+        if hasattr(engine, "add_shop_update_listener"):
+            engine.add_shop_update_listener(self._shop_bridge.changed.emit)
         self._shop_timer = QTimer()
         self._shop_timer.timeout.connect(self._tick_shop_fast)
         self._shop_timer.start(90)
+        self._shop_applied = None
+        self._shop_metrics_at = 0.0
 
-    def _on_shop_state_changed(self, is_open: bool) -> None:
-        if getattr(self, "shop", None) is None:
+    def _tick_shop_fast(self, revision=None, sent=None) -> None:
+        if not self.visible or not hasattr(self.engine, "shop_snapshot"):
             return
-        if not is_open:
-            self.shop.shop = None
-            if self.shop.isVisible():
-                self.shop.hide()
+        current, snap = self.engine.shop_snapshot()
+        if revision is not None and revision != current:
             return
-        self._tick_shop_fast()
-
-    def _tick_shop_fast(self) -> None:
-        if not getattr(self, "visible", True) or getattr(self, "shop", None) is None:
-            return
-        cur_shop = self.engine.state.get("shop") if hasattr(self.engine, "state") else None
-        if not cur_shop:
+        if sent is not None:
+            self.engine.shop_metrics.record(ui_queue=(time.perf_counter() - sent) * 1000)
+        if not snap["shop"]:
             if self.shop.shop is not None or self.shop.isVisible():
-                self.shop.shop = None
-                self.shop.hide()
+                start = time.perf_counter()
+                self.shop.clear_shop()
+                self.engine.shop_metrics.record(hide=(time.perf_counter() - start) * 1000)
+                if start - self._shop_metrics_at >= 10:
+                    self._shop_metrics_at = start
+                    log.info("Shop latency (ms): %s", self.engine.shop_metrics.summary())
+            self._shop_applied = None
             return
-        snap = self.engine.snapshot()
         game = win.find_game_window()
-        grect = win.client_rect(game) if game else None
-        over_game = bool(grect and win.is_foreground(game))
-        self.shop.update_from(snap, grect if over_game else None, game or 0)
+        rect = win.client_rect(game) if game and win.is_foreground(game) else None
+        if rect is None:
+            self.shop.clear_shop()
+            self._shop_applied = None
+            return
+        signature = (current, game, rect, snap["settings"])
+        if self._shop_applied == signature and self.shop.isVisible():
+            return
+        if current != self.engine.shop_snapshot()[0]:
+            return
+        self.shop.update_from(snap, rect, game)
+        self._shop_applied = signature
 
     def set_visible(self, on: bool):
         self.visible = on
         if on:
             self._tick()
+            self._tick_shop_fast()
         else:
             self.hotkey.sync(self.engine.settings.overlay_hotkey, False)
             self.panel.hide()
@@ -3037,8 +3050,6 @@ class Overlay:
         source = self.panel.typing_source() if cloud.feature("panel_typing_in_game") else None
         over_game = game_foreground if source is None else bool(grect) and source == game
         self.badges.update_from(snap, grect if over_game else None, game)
-        if getattr(self, "shop", None) is not None:
-            self.shop.update_from(snap, grect if over_game else None, game)
         client = None if grect else win.find_client_window()
         crect = win.client_rect(client) if client else None
         # 1.2.0 起不注册详情快捷键（不好按，只用鼠标唤出）；云控 features.overlay_hotkey=true 退回 1.1.9

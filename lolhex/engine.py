@@ -24,6 +24,7 @@ from .config import Settings, app_home
 from .data.public import PublicStore
 from .data.store import DataStore
 from .panel import hero_panel
+from .shop_metrics import ShopMetrics
 from .vision import window as win
 from .vision.matcher import NameMatcher, normalize
 from .vision.protocol import EnemyRosterState, InventoryTracker, empty_inventory_state
@@ -155,8 +156,18 @@ class Engine:
         self._inventory_tracker = InventoryTracker()  # 底部 6 格已购装备独立追踪器（与商店开关解耦）
         self._enemy_roster = EnemyRosterState()  # 敌方 5 槽位来源优先级状态机（手动 > 加载页 > 记分板）
         self._shop_memo = None         # 局内商店格子静止缓存（模块 B）
-        self._shop_anchor_fp = None    # 已开商店顶栏缩略指纹（30ms 极速关店探针，杜绝冰面/HDR 误判残影）
-        self._shop_grid_fp = None      # 已开商店网格微缩略指纹（30ms 滚动/切页即时重扫，消除拖滚偏移）
+        self._shop_anchor_fp = None
+        self._shop_grid_fp = None
+        self._shop_generation = 0
+        self._shop_revision = 0
+        self._shop_cache_generation = -1
+        self._shop_view_cache = None
+        self._shop_wake = threading.Event()
+        self._shop_last_probe = 0.0
+        self._shop_last_anchor = None
+        self._shop_relocate_until = 0.0
+        self._shop_updates = []
+        self.shop_metrics = ShopMetrics()
         self._shop_listeners: list = []  # 商店开/关事件直推监听（砍掉 90ms UI 定时轮询残影）
         self._last_aux_scan = 0.0
         from .data.icons import IconCache
@@ -237,6 +248,7 @@ class Engine:
 
     def stop(self) -> None:
         self._stop.set()
+        self._shop_wake.set()
         self._data_wake.set()
 
     def cloud_changed(self) -> None:
@@ -287,21 +299,64 @@ class Engine:
         if callable(fn) and fn not in listeners:
             listeners.append(fn)
 
-    def _set(self, **kw) -> None:
-        shop_changed: bool | None = None
+    def add_shop_update_listener(self, fn) -> None:
+        if fn not in self._shop_updates:
+            self._shop_updates.append(fn)
+
+    def shop_snapshot(self) -> tuple[int, dict]:
+        # Published frames are immutable. Never copy the full match state on the UI path.
         with self._lock:
+            return self._shop_revision, {
+                "shop": self.state.get("shop"),
+                "settings": {key: getattr(self.settings, key) for key in (
+                    "shop_overlay", "frame_style", "low_power_mode", "show_winrate", "overlay_opacity"
+                )},
+            }
+
+    def _set(self, *, expected_shop_generation=None, shop_fingerprints=None, shop_tracker=None, **kw) -> bool:
+        shop_changed = None
+        update = None
+        with self._lock:
+            if expected_shop_generation is not None and expected_shop_generation != self._shop_generation:
+                return False
             if "shop" in kw:
                 was_open = bool((self.state.get("shop") or {}).get("open"))
-                now_open = bool((kw["shop"] or {}).get("open")) if isinstance(kw["shop"], dict) else False
+                now_open = bool((kw["shop"] or {}).get("open"))
+                if now_open and (self.state.get("shop_recommend_paused") or not self.settings.shop_overlay):
+                    return False
                 if was_open != now_open:
                     shop_changed = now_open
+                if not now_open or not was_open:
+                    self._shop_generation += 1
+                    self._shop_last_probe = 0.0
+                if not now_open:
+                    self._shop_anchor_fp = self._shop_grid_fp = None
+                    if was_open:
+                        self._shop_relocate_until = time.monotonic() + 0.45
+                elif shop_fingerprints is not None:
+                    self._shop_anchor_fp, self._shop_grid_fp = shop_fingerprints
+                    self._shop_last_anchor = kw["shop"].get("anchor_px")
+                self._shop_revision += 1
+                if was_open or now_open:
+                    update = (self._shop_revision, time.perf_counter())
+            if shop_tracker is not None:
+                self._inventory_tracker = shop_tracker
             self.state.update(kw)
+            if shop_changed is not None:
+                self._shop_wake.set()
+        if update is not None:
+            for fn in tuple(self._shop_updates):
+                try:
+                    fn(*update)
+                except Exception:
+                    log.debug("Shop update callback failed", exc_info=True)
         if shop_changed is not None:
             for fn in list(getattr(self, "_shop_listeners", None) or ()):
                 try:
                     fn(shop_changed)
                 except Exception:
-                    log.debug("商店状态监听回调异常", exc_info=True)
+                    log.debug("Shop listener failed", exc_info=True)
+        return True
 
     # ---------- 玩家操作 ----------
 
@@ -1135,17 +1190,31 @@ class Engine:
         anchor_reader=None,
         layout=None,
         publish_guard=None,
+        generation=None,
+        grab_ms=None,
     ) -> dict | None:
         """模块 B：识别局内商店格子与已购装备，并融合单件统计、顺位和规则推荐写入 state['shop'] 与 state['inventory']。"""
+        with self._lock:
+            if generation is None:
+                generation = self._shop_generation
+            if generation != self._shop_generation:
+                return None
         if not getattr(self.settings, "shop_overlay", True):
-            self._set(shop=None)
+            self._set(shop=None, expected_shop_generation=generation)
             return None
         bank = self._ensure_item_bank()
         if bank is None or not len(bank):
             return None
         from .vision import shop as shop_mod
-        if getattr(self, "_shop_view_cache", None) is None:
-            self._shop_view_cache = shop_mod.ShopViewCache()
+        with self._lock:
+            if generation != self._shop_generation:
+                return None
+            if self._shop_view_cache is None:
+                self._shop_view_cache = shop_mod.ShopViewCache()
+            cache = self._shop_view_cache
+            if self._shop_cache_generation != generation:
+                cache.clear_live()
+                self._shop_cache_generation = generation
         live_stats = self.state.get("live_stats")
         skip_scale_search = bool(isinstance(live_stats, dict) and not (live_stats.get("owned_items") or ()))
         raw = shop_mod.read_shop(
@@ -1154,19 +1223,23 @@ class Engine:
             origin,
             layout=layout or shop_mod.DEFAULT_LAYOUT,
             anchor_reader=anchor_reader,
-            view_cache=self._shop_view_cache,
+            view_cache=cache,
             skip_scale_search=skip_scale_search,
         )
         if not raw.get("open"):
-            if getattr(self, "_shop_view_cache", None) is not None:
-                self._shop_view_cache.clear_live()
+            cache.clear_live()
             if self.state.get("shop") is not None:
-                self._set(shop=None)
+                self._set(shop=None, expected_shop_generation=generation)
             return None
 
+        with self._lock:
+            if generation != self._shop_generation:
+                return None
+            tracker = copy.deepcopy(self._inventory_tracker_obj())
+        rec_start = time.perf_counter()
         quality = raw.get("quality") or "ok"
         inv_meta = raw.get("inventory_meta") or {}
-        inv_snap = self._inventory_tracker_obj().observe(
+        inv_snap = tracker.observe(
             raw.get("owned_items") or [],
             scores=inv_meta.get("scores"),
             missing_slots=inv_meta.get("missing_slots"),
@@ -1179,10 +1252,8 @@ class Engine:
         )
         confirmed_owned = list(inv_snap["confirmed"])
         if self.state.get("shop_recommend_paused"):
-            if self.state.get("shop") is not None:
-                self._set(shop=None, inventory=inv_snap)
-            else:
-                self._set(inventory=inv_snap)
+            self._set(shop=None, inventory=inv_snap, expected_shop_generation=generation,
+                      shop_tracker=tracker)
             return None
         rec = self.shop_recommendations(owned_items=confirmed_owned)
         by_id = {str(it["item_id"]): it for it in (rec or {}).get("items", [])}
@@ -1293,23 +1364,36 @@ class Engine:
             "shop_tab": raw.get("shop_tab") or "all",
             "active_category": raw.get("active_category"),
             "anchor_px": raw.get("anchor_px"),
+            "grid_px": raw.get("grid_px"),
             "nav_hint": nav_hint,
             "rule_adjustments": (rec or {}).get("rule_adjustments") or [],
             "counter_tips": (rec or {}).get("counter_tips") or [],
             "augment_synergies": (rec or {}).get("augment_synergies") or [],
             "hud_scale": raw.get("hud_scale", 1.0),
-            "timing_ms": raw.get("timing_ms"),
         }
-        if callable(publish_guard) and not publish_guard(shop_state):
-            if getattr(self, "_shop_view_cache", None) is not None:
-                self._shop_view_cache.clear_live()
-            self._shop_anchor_fp = None
-            if self.state.get("shop") is not None:
-                self._set(shop=None, inventory=inv_snap)
-            else:
-                self._set(inventory=inv_snap)
+        timing = dict(raw.get("timing_ms") or {})
+        timing["recommend"] = round((time.perf_counter() - rec_start) * 1000, 3)
+        if grab_ms is not None:
+            timing["grab"] = round(grab_ms, 3)
+        shop_state["timing_ms"] = timing
+        if grab_ms is not None:
+            self.shop_metrics.record(grab=grab_ms, recognize=timing.get("total", 0),
+                                     recommend=timing["recommend"])
+        fingerprints = None
+        if callable(publish_guard):
+            result = publish_guard(shop_state)
+            if not result:
+                cache.clear_live()
+                self._set(shop=None, expected_shop_generation=generation)
+                return None
+            if isinstance(result, tuple):
+                fingerprints = result
+        if not self._set(shop=shop_state, inventory=inv_snap, expected_shop_generation=generation,
+                         shop_fingerprints=fingerprints, shop_tracker=tracker):
             return None
-        self._set(shop=shop_state, inventory=inv_snap)
+        with self._lock:
+            if self.state.get("shop") is shop_state:
+                self._shop_cache_generation = self._shop_generation
         return shop_state
 
     def _aux_ingame_tick(self, rect) -> None:
@@ -1392,136 +1476,86 @@ class Engine:
         from .vision import shop as shop_mod
 
         cur_now = time.monotonic() if now is None else float(now)
-        want_shop = getattr(self.settings, "shop_overlay", True) and bool(self.state.get("hero_id"))
+        want_shop = (self.settings.shop_overlay and bool(self.state.get("hero_id"))
+                     and not self.state.get("shop_recommend_paused"))
         want_sb = getattr(self.settings, "enemy_rules", True)
-        shop_open = bool((self.state.get("shop") or {}).get("open"))
+        with self._lock:
+            current = self.state.get("shop") or {}
+            generation = self._shop_generation
+            last_probe = self._shop_last_probe
+            last_anchor = self._shop_last_anchor
+            anchor_fp = self._shop_anchor_fp
+            grid_fp = self._shop_grid_fp
+        shop_open = bool(current.get("open"))
         shop_hit = False
-
+        if not want_shop and shop_open:
+            self._set(shop=None, expected_shop_generation=generation)
         if want_shop:
-            cur_shop_obj = self.state.get("shop") or {}
-            apx = cur_shop_obj.get("anchor_px") if shop_open else None
-            if (
-                isinstance(apx, (list, tuple))
-                and len(apx) == 4
-                and apx[2] > apx[0]
-                and apx[3] > apx[1]
-                and apx[0] >= rect.left
-                and apx[1] >= rect.top
-                and apx[2] <= rect.left + rect.width
-                and apx[3] <= rect.top + rect.height
-            ):
-                ax0, ay0, ax1, ay1 = int(apx[0]), int(apx[1]), int(apx[2]), int(apx[3])
+            origin = (rect.left, rect.top)
+            default_anchor = shop_mod.pixel_box(shop_mod.DEFAULT_LAYOUT.anchor_box, rect.width,
+                                               rect.height, origin, anchor="center")
+            anchor = current.get("anchor_px") or last_anchor or default_anchor
+            if not self._valid_shop_box(rect, anchor):
+                anchor = default_anchor
+            # Reuse a fresh watchdog verdict. A full scan still requires a final visual check.
+            fresh = 0.025 if self.settings.low_power_mode else 0.013
+            if shop_open and last_probe and 0 <= cur_now - last_probe < fresh:
+                shop_hit = True
             else:
-                ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
-                    shop_mod.DEFAULT_LAYOUT.anchor_box,
-                    rect.width,
-                    rect.height,
-                    (rect.left, rect.top),
-                    anchor="center",
-                )
-            strip = None
-            if ax1 > ax0 and ay1 > ay0:
-                # 商店与装备图标比对不走 OCR，使用 mask=False 彻底消除浮窗外框导致的自遮挡闪烁闭环
-                strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0), mask=False)
-                shop_hit = shop_mod.looks_like_shop_chrome_crop(strip)
-                # 开店状态下叠加顶栏缩略指纹比对：切页签/买装备仅改局部，按 P 关店整条剧变，彻底防冰面/HDR 误判残影
-                if shop_hit and shop_open and getattr(self, "_shop_anchor_fp", None) is not None:
-                    if not shop_mod.anchor_matches_fingerprint(strip, self._shop_anchor_fp):
-                        shop_hit = False
-            if not shop_hit:
-                self._shop_anchor_fp = None
-                self._shop_grid_fp = None
-                if getattr(self, "_shop_view_cache", None) is not None:
-                    self._shop_view_cache.clear_live()
-                if shop_open:
-                    # 关店只清除 state['shop']，保留 state['inventory'] 持久化已购进度
-                    self._set(shop=None)
-            else:
-                shop_degraded = (self.state.get("shop") or {}).get("quality") == "degraded"
-                base_gap = 0.45 if getattr(self.settings, "low_power_mode", False) else 0.24
-                rescan_gap = 0.08 if shop_degraded else base_gap
-
-                # 开店期间轻量检测装备网格区是否发生滚动/切换（<0.5ms），一旦滚动立即突破节流重扫并清旧滞回，消除框偏移
-                grid_scrolled = False
-                if shop_open and cur_now - last_full_shop < rescan_gap and cur_now - last_full_shop >= 0.05:
-                    gx0, gy0, gx1, gy1 = shop_mod.pixel_box(
-                        shop_mod.DEFAULT_LAYOUT.grid_region or (0.20, 0.20, 0.52, 0.72),
-                        rect.width,
-                        rect.height,
-                        (rect.left, rect.top),
-                        anchor="center",
-                    )
-                    if gx1 > gx0 and gy1 > gy0:
-                        g_crop = capture.grab(win.Rect(gx0, gy0, gx1 - gx0, gy1 - gy0), mask=False)
-                        g_fp = shop_mod.anchor_fingerprint(g_crop) if not capture.is_blank(g_crop) else None
-                        prev_g_fp = getattr(self, "_shop_grid_fp", None)
-                        if g_fp is not None and prev_g_fp is not None and g_fp.shape == prev_g_fp.shape:
-                            import numpy as _np
-                            if float(_np.mean(_np.abs(g_fp - prev_g_fp))) > 4.5:
-                                grid_scrolled = True
-                                self._shop_grid_fp = g_fp
-                                if getattr(self, "_shop_view_cache", None) is not None:
-                                    self._shop_view_cache.clear_live()
-                        elif g_fp is not None:
-                            self._shop_grid_fp = g_fp
-
-                if not shop_open or grid_scrolled or cur_now - last_full_shop >= rescan_gap:
-                    t_grab0 = time.perf_counter()
+                shop_hit = self._probe_shop(anchor, anchor_fp)
+                if not shop_hit and not shop_open and anchor != default_anchor:
+                    shop_hit = self._probe_shop(default_anchor, None)
+            if not shop_hit and shop_open:
+                self._set(shop=None, expected_shop_generation=generation)
+            elif not shop_hit and time.monotonic() < self._shop_relocate_until:
+                # A drag can move both the default and remembered header out of the shop.
+                x0, y0, x1, y1 = shop_mod.pixel_box((0.35, 0.02, 0.49, 0.19), rect.width,
+                                                     rect.height, origin, anchor="center")
+                band = capture.grab(win.Rect(x0, y0, x1-x0, y1-y0), mask=False)
+                shop_hit = shop_mod.has_shop_top_edge(band)
+            if shop_hit:
+                gap = 0.45 if self.settings.low_power_mode else 0.24
+                if current.get("quality") == "degraded":
+                    gap = 0.08
+                scan = not shop_open or cur_now - last_full_shop >= gap
+                grid = current.get("grid_px")
+                if not scan and grid_fp is not None and self._valid_shop_box(rect, grid):
+                    x0, y0, x1, y1 = grid
+                    crop = capture.grab(win.Rect(x0, y0, x1-x0, y1-y0), mask=False)
+                    if shop_mod.grid_changed(crop, grid_fp):
+                        scan = True
+                        cache = self._shop_view_cache
+                        if cache is not None:
+                            cache.clear_live()
+                if scan:
+                    start = time.perf_counter()
                     frame = capture.grab(rect, mask=False)
-                    grab_ms = (time.perf_counter() - t_grab0) * 1000.0
+                    grab_ms = (time.perf_counter() - start) * 1000
                     if not capture.is_blank(frame):
-                        post_strip_holder: list = []
-                        pre_anchor_fp = getattr(self, "_shop_anchor_fp", None)
-
-                        def _verify_still_open(candidate: dict) -> bool:
-                            """写回前 <0.3ms 二次复核当前屏幕顶栏 + 指纹，杜绝 scan_shop 计算中途按 P 关店导致的旧帧回写残影。"""
-                            # 若独立看门狗在 scan_shop 期间已触发关店，立刻中止回写
-                            if shop_open and not bool((self.state.get("shop") or {}).get("open")):
+                        def verify(candidate):
+                            box = candidate.get("anchor_px") or anchor
+                            if not self._valid_shop_box(rect, box):
                                 return False
-                            cand_px = candidate.get("anchor_px")
-                            if isinstance(cand_px, (list, tuple)) and len(cand_px) == 4 and cand_px[2] > cand_px[0] and cand_px[3] > cand_px[1]:
-                                px0, py0, px1, py1 = int(cand_px[0]), int(cand_px[1]), int(cand_px[2]), int(cand_px[3])
-                            else:
-                                px0, py0, px1, py1 = ax0, ay0, ax1, ay1
-                            if px1 <= px0 or py1 <= py0:
-                                return True
-                            pstrip = capture.grab(win.Rect(px0, py0, px1 - px0, py1 - py0), mask=False)
-                            if not shop_mod.looks_like_shop_chrome_crop(pstrip):
+                            grid_box = candidate.get("grid_px")
+                            grid_ref = None
+                            if self._valid_shop_box(rect, grid_box):
+                                x0, y0, x1, y1 = grid_box
+                                grid_ref = shop_mod.grid_fingerprint(
+                                    frame[y0-rect.top:y1-rect.top, x0-rect.left:x1-rect.left])
+                            x0, y0, x1, y1 = box
+                            strip = capture.grab(win.Rect(x0, y0, x1-x0, y1-y0), mask=False)
+                            if not shop_mod.looks_like_shop_chrome_crop(strip):
                                 return False
-                            if shop_open and pre_anchor_fp is not None:
-                                if not shop_mod.anchor_matches_fingerprint(pstrip, pre_anchor_fp):
-                                    return False
-                            post_strip_holder.append(pstrip)
-                            return True
+                            if box == anchor and not shop_mod.anchor_matches_fingerprint(strip, anchor_fp):
+                                return False
+                            return shop_mod.anchor_fingerprint(strip), grid_ref
 
-                        res = self.scan_shop(frame, (rect.left, rect.top), publish_guard=_verify_still_open)
-                        last_full_shop = cur_now
-                        last_inv_scan = cur_now
-                        if res and res.get("open"):
-                            ref_crop = post_strip_holder[0] if post_strip_holder else strip
-                            self._shop_anchor_fp = shop_mod.anchor_fingerprint(ref_crop)
-                            # 同步记录本次识别后的网格指纹，作为下一次 30ms 滚动检测基准
-                            g_reg = shop_mod.DEFAULT_LAYOUT.grid_region or (0.20, 0.20, 0.52, 0.72)
-                            g_sub = shop_mod._crop(frame, g_reg, anchor="center")
-                            self._shop_grid_fp = shop_mod.anchor_fingerprint(g_sub) if g_sub is not None and getattr(g_sub, "size", 0) else None
-                        else:
-                            self._shop_anchor_fp = None
-                            self._shop_grid_fp = None
-                        if not shop_open and res and res.get("open"):
-                            timing = res.get("timing_ms") or {}
-                            log.debug(
-                                "商店首帧识别：grab=%.1fms total=%.1fms slots=%d owned=%d stage=%s hud=%.2f quality=%s",
-                                grab_ms,
-                                float(timing.get("total") or 0.0),
-                                len(res.get("slots") or ()),
-                                len(res.get("owned_items") or ()),
-                                res.get("build_stage"),
-                                float(res.get("hud_scale") or 1.0),
-                                res.get("quality"),
-                            )
+                        self.scan_shop(frame, origin, publish_guard=verify,
+                                       generation=generation, grab_ms=grab_ms)
+                        last_full_shop = last_inv_scan = cur_now
 
         # 商店关闭时低频（≥1.2s）只抓底部装备栏极小条带，保持 state['inventory'] 实时
-        if not shop_hit and want_shop and cur_now - last_inv_scan >= 1.2:
+        if not shop_hit and self.settings.shop_overlay and self.state.get("hero_id") and cur_now - last_inv_scan >= 1.2:
             ix0, iy0, ix1, iy1 = shop_mod.inventory_strip_rect(
                 rect.width,
                 rect.height,
@@ -1558,7 +1592,7 @@ class Engine:
         return last_full_shop, last_sb_scan, last_inv_scan
 
     def _shop_loop(self) -> None:
-        """独立轻量商店 + 底部背包 + Tab 记分板监测线程（state['shop'] 的唯一写入线程）。"""
+        """Scan items and inventory on a single worker, independent of close detection."""
         from .vision import capture
 
         last_full_shop = 0.0
@@ -1574,7 +1608,7 @@ class Engine:
             want_shop = getattr(self.settings, "shop_overlay", True) and bool(self.state.get("hero_id"))
             want_sb = getattr(self.settings, "enemy_rules", True)
             if (not want_shop and not want_sb) or self.state.get("offer") is not None:
-                if self.state.get("offer") is not None and self.state.get("shop") is not None:
+                if self.state.get("shop") is not None:
                     self._set(shop=None)
                 self._stop.wait(0.2)
                 continue
@@ -1585,6 +1619,7 @@ class Engine:
                     self._set(shop=None)
                 self._stop.wait(0.25)
                 continue
+            step_start = time.monotonic()
             try:
                 last_full_shop, last_sb_scan, last_inv_scan = self._shop_loop_step(
                     rect,
@@ -1594,82 +1629,81 @@ class Engine:
                 )
             except Exception:
                 log.debug("商店/记分板监测线程跳过", exc_info=True)
-            # 开店期间按 30ms 极速探针监测顶栏（低配省电模式 60ms），全屏重扫按 rescan_gap 节流
+            # Only grid changes and scheduled refreshes need a full capture.
             open_wait = 0.06 if getattr(self.settings, "low_power_mode", False) else 0.03
-            closed_wait = 0.28 if getattr(self.settings, "low_power_mode", False) else 0.15
-            self._stop.wait(open_wait if (self.state.get("shop") or {}).get("open") else closed_wait)
+            closed_wait = 0.100 if self.settings.low_power_mode else 0.050
+            interval = open_wait if (self.state.get("shop") or {}).get("open") else closed_wait
+            self._stop.wait(max(0.005, interval - (time.monotonic() - step_start)))
         capture.release()
+
+    @staticmethod
+    def _valid_shop_box(rect, box) -> bool:
+        return bool(isinstance(box, (tuple, list)) and len(box) == 4
+                    and rect.left <= box[0] < box[2] <= rect.left + rect.width
+                    and rect.top <= box[1] < box[3] <= rect.top + rect.height)
+
+    @staticmethod
+    def _probe_shop(box, fingerprint) -> bool:
+        from .vision import capture, shop
+        x0, y0, x1, y1 = box
+        strip = capture.grab(win.Rect(x0, y0, x1-x0, y1-y0), mask=False)
+        return shop.looks_like_shop_chrome_crop(strip) and shop.anchor_matches_fingerprint(strip, fingerprint)
 
     def _shop_close_watchdog_step(self, rect) -> bool:
-        """独立 25ms 关店看门狗单步：仅做 <0.4ms 顶栏微裁剪，不受 scan_shop 重计算阻塞。返回 True 表示触发了关店。"""
-        from .vision import capture
-        from .vision import shop as shop_mod
+        from .vision import shop
 
-        cur_shop = self.state.get("shop")
-        if not isinstance(cur_shop, dict) or not cur_shop.get("open"):
+        with self._lock:
+            current = self.state.get("shop") or {}
+            generation = self._shop_generation
+            fingerprint = self._shop_anchor_fp
+        if not current.get("open"):
             return False
-        apx = cur_shop.get("anchor_px")
-        if (
-            isinstance(apx, (list, tuple))
-            and len(apx) == 4
-            and apx[2] > apx[0]
-            and apx[3] > apx[1]
-            and apx[0] >= rect.left
-            and apx[1] >= rect.top
-            and apx[2] <= rect.left + rect.width
-            and apx[3] <= rect.top + rect.height
-        ):
-            ax0, ay0, ax1, ay1 = int(apx[0]), int(apx[1]), int(apx[2]), int(apx[3])
-        else:
-            ax0, ay0, ax1, ay1 = shop_mod.pixel_box(
-                shop_mod.DEFAULT_LAYOUT.anchor_box,
-                rect.width,
-                rect.height,
-                (rect.left, rect.top),
-                anchor="center",
-            )
-        if ax1 <= ax0 or ay1 <= ay0:
+        box = current.get("anchor_px")
+        if not self._valid_shop_box(rect, box):
+            box = shop.pixel_box(shop.DEFAULT_LAYOUT.anchor_box, rect.width, rect.height,
+                                 (rect.left, rect.top), anchor="center")
+        if not self._valid_shop_box(rect, box):
             return False
-        strip = capture.grab(win.Rect(ax0, ay0, ax1 - ax0, ay1 - ay0), mask=False)
-        still_open = shop_mod.looks_like_shop_chrome_crop(strip)
-        if still_open and getattr(self, "_shop_anchor_fp", None) is not None:
-            if not shop_mod.anchor_matches_fingerprint(strip, self._shop_anchor_fp):
-                still_open = False
-        if not still_open:
-            self._shop_anchor_fp = None
-            self._shop_grid_fp = None
-            if getattr(self, "_shop_view_cache", None) is not None:
-                self._shop_view_cache.clear_live()
-            self._set(shop=None)
-            return True
-        return False
+        started = time.monotonic()
+        still_open = self._probe_shop(box, fingerprint)
+        with self._lock:
+            if current is not self.state.get("shop") or generation != self._shop_generation:
+                return False
+            if still_open:
+                self._shop_last_probe = started
+                return False
+        return self._set(shop=None, expected_shop_generation=generation)
 
     def _shop_close_watchdog(self) -> None:
-        """独立极轻量关店看门狗线程：只在商店打开时以 25ms 频率检测顶栏，彻底消除前期冷启动 scan_shop 导致的关店拖影。"""
         from .vision import capture
 
-        while not self._stop.is_set():
-            if self.state.get("phase") != "ingame":
-                capture.release()
-                self._stop.wait(0.35)
-                continue
-            cur_shop = self.state.get("shop")
-            if not isinstance(cur_shop, dict) or not cur_shop.get("open"):
-                self._stop.wait(0.08)
-                continue
-            hwnd = win.find_game_window()
-            rect = win.client_rect(hwnd)
-            if not rect or not win.is_foreground(hwnd):
-                self._shop_anchor_fp = None
-                self._set(shop=None)
-                self._stop.wait(0.15)
-                continue
-            try:
-                self._shop_close_watchdog_step(rect)
-            except Exception:
-                log.debug("关店看门狗单步跳过", exc_info=True)
-            self._stop.wait(0.045 if getattr(self.settings, "low_power_mode", False) else 0.025)
-        capture.release()
+        try:
+            while not self._stop.is_set():
+                self._shop_wake.clear()
+                with self._lock:
+                    opened = bool((self.state.get("shop") or {}).get("open"))
+                    generation = self._shop_generation
+                if not opened:
+                    capture.release()
+                    if not self._stop.is_set():
+                        self._shop_wake.wait()
+                    continue
+                start = time.monotonic()
+                try:
+                    hwnd = win.find_game_window()
+                    rect = win.client_rect(hwnd) if hwnd else None
+                    if (not rect or not win.is_foreground(hwnd) or not self.settings.shop_overlay
+                            or self.state.get("phase") != "ingame" or self.state.get("offer") is not None):
+                        self._set(shop=None, expected_shop_generation=generation)
+                    else:
+                        self._shop_close_watchdog_step(rect)
+                except Exception:
+                    log.debug("Shop probe failed", exc_info=True)
+                    self._set(shop=None, expected_shop_generation=generation)
+                interval = 0.020 if self.settings.low_power_mode else 0.010
+                self._shop_wake.wait(max(0.001, interval - (time.monotonic() - start)))
+        finally:
+            capture.release()
 
     def search_heroes(self, query: str = "", limit: int = 12) -> list[dict]:
         """供主界面 / ⌘K 搜索与敌方选择器使用：按中文名、称号、别名、拼音/首字母模糊检索。"""
@@ -1758,7 +1792,7 @@ class Engine:
             new_val = (not bool(self.state.get("shop_recommend_paused"))) if paused is None else bool(paused)
             self.state["shop_recommend_paused"] = new_val
             if new_val:
-                self.state["shop"] = None
+                self._set(shop=None)
             self._shop_memo = None
             self._panel_cache = (None, None)
         log.info("局内出装框选：%s", "已取消（本局自由出装）" if new_val else "已恢复推荐框选")
@@ -2656,12 +2690,14 @@ class Engine:
             if getattr(self, "_enemy_roster", None) is not None:
                 self._enemy_roster.reset()
             self._shop_memo = None
-            self._shop_anchor_fp = None
+            if hasattr(self, "_shop_generation"):
+                self._set(shop=None)
+            self._shop_last_anchor = None
+            self._shop_relocate_until = 0.0
             self._last_offer_cursor_col = None
             self._last_offer_cursor_at = 0.0
             self._last_cs_allies = []
-            if getattr(self, "_shop_view_cache", None) is not None:
-                self._shop_view_cache.reset()
+            self._shop_view_cache = None
             self.state.update(hero_id=None, hero_source=None, hero_candidates=[],
                               offer=None, evaluation=None,
                               allies=[], enemies=None, scoreboard=None,

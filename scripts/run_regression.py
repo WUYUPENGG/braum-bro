@@ -39,6 +39,7 @@ GATES: list[tuple[str, str, list[str], bool]] = [
         [
             "tests/test_p0_build_audit.py",
             "tests/test_p0_recognition_protocol.py",
+            "tests/test_shop_latency.py",
             "tests/test_p1_fixes.py",
             "tests/test_offer_publish_continuity.py",
             "tests/test_sequential_reroll.py",

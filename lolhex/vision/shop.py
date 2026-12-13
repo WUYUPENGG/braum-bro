@@ -529,6 +529,30 @@ def anchor_matches_fingerprint(
     return mad <= max_mad and changed_ratio <= max_changed_ratio
 
 
+def has_shop_top_edge(crop) -> bool:
+    if crop is None or not crop.size:
+        return False
+    b, g, r = cv2.split(crop)
+    gold = (r > 65) & (g > 50) & (cv2.subtract(r, b) > 22)
+    return bool(np.any(gold.mean(axis=1) > 0.55))
+
+
+def grid_fingerprint(crop):
+    if crop is None or not crop.size:
+        return None
+    return cv2.resize(crop, (96, 96), interpolation=cv2.INTER_AREA)
+
+
+def grid_changed(crop, reference) -> bool:
+    current = grid_fingerprint(crop)
+    if current is None or reference is None or current.shape != reference.shape:
+        return True
+    diff = cv2.absdiff(current, reference)
+    # A single item or category can change without moving the page-wide mean.
+    blocks = cv2.resize(diff, (24, 24), interpolation=cv2.INTER_AREA)
+    return float(blocks.mean()) > 4.5 or int(blocks.max()) > 38
+
+
 def _looks_like_shop_chrome(img, anchor_box: tuple[float, float, float, float]) -> bool:
     """<0.3ms 快速外观初筛：用于未开商店时零开销跳过。"""
     return looks_like_shop_chrome_crop(_crop(img, anchor_box, anchor="center"))
@@ -671,7 +695,13 @@ class ShopViewCache:
         self.max_views = max_views
         self.tol = tol
         self.hold_misses = hold_misses
-        self._views: list[tuple[tuple[int, int, tuple[int, int]], np.ndarray, list[dict]]] = []
+        self._views: list[tuple[tuple, np.ndarray, list[dict], np.ndarray]] = []
+        self._cells: dict[str, dict[tuple, ItemMatch]] = {}
+        self._bank = None
+        self._layout = None
+        self._edge = None
+        self.cell_hits = 0
+        self.cell_misses = 0
         self._inv_key: tuple[int, int, float] | None = None
         self._inv_thumb: np.ndarray | None = None
         self._inv_owned: list[str] | None = None
@@ -684,6 +714,8 @@ class ShopViewCache:
 
     def reset(self) -> None:
         self._views.clear()
+        self._cells.clear()
+        self._bank = self._layout = self._edge = None
         self._inv_key = None
         self._inv_thumb = None
         self._inv_owned = None
@@ -712,34 +744,93 @@ class ShopViewCache:
         """同一商店页签/分类下的 N 帧防抖滞回：鼠标悬停或提示浮层遮住格子时不闪烁。"""
         return self._hysteresis.update(ctx, slots, degraded=degraded)
 
+    def locate(self, img) -> ShopLayout:
+        # A stable top-left border confirms the last location. Re-run the full
+        # locator on resize, drag, partial occlusion or missing border evidence.
+        if self._edge is not None:
+            shape, box, pixels, layout = self._edge
+            if shape == img.shape and np.array_equal(_crop(img, box), pixels):
+                return layout
+        dx, dy = detect_shop_offset(img)
+        layout = shift_layout(DEFAULT_LAYOUT, dx, dy)
+        x, y = SHOP_REF_X + dx, SHOP_REF_Y + dy
+        box = _r(x - 4, y - 4, x + 132, y + 8)
+        pixels = _crop(img, box)
+        self._edge = (img.shape, box, pixels.copy(), layout) if has_shop_top_edge(pixels) else None
+        return layout
+
+    def prepare(self, bank, layout: ShopLayout) -> None:
+        if self._bank is not bank:
+            if self._bank is not None:
+                self.reset()
+            self._bank = bank
+        if self._layout != layout:
+            self.clear_live()
+            self._layout = layout
+
+    def classify_cells(self, prefix, crops, bank):
+        # Bound storage to one batch per layout group. Compare the exact classifier
+        # input, including the edges used by the shifted refinement pass.
+        previous = self._cells.get(prefix, {})
+        keys = [(c.shape, c.dtype.str, np.ascontiguousarray(c).tobytes()) for c in crops]
+        missing = [i for i, key in enumerate(keys) if key not in previous]
+        fresh = bank.classify_batch([crops[i] for i in missing]) if missing else []
+        current = {key: previous[key] for key in keys if key in previous}
+        current.update((keys[i], match) for i, match in zip(missing, fresh, strict=True))
+        self._cells[prefix] = current
+        self.cell_hits += len(keys) - len(missing)
+        self.cell_misses += len(missing)
+        return [current[key] for key in keys]
+
     def _fingerprint(self, img, layout: ShopLayout) -> np.ndarray | None:
         region = layout.grid_region or (0.20, 0.20, 0.52, 0.72)
-        t_head = _view_thumb(img, (0.175, 0.065, 0.520, 0.215), (48, 16), anchor="center")
+        dx = layout.anchor_box[0] - DEFAULT_LAYOUT.anchor_box[0]
+        dy = layout.anchor_box[1] - DEFAULT_LAYOUT.anchor_box[1]
+        head = _shift_box((0.175, 0.065, 0.520, 0.215), dx, dy)
+        t_head = _view_thumb(img, head, (48, 16), anchor="center")
         t_grid = _view_thumb(img, region, (48, 36), anchor="center")
         if t_head is None or t_grid is None:
             return None
         return np.concatenate([t_head.ravel(), t_grid.ravel()]).astype(np.int16)
 
+    def _same_view(self, saved, fp) -> bool:
+        diff = np.abs(saved - fp)
+        if not diff.any():
+            return True
+        return diff.mean() <= self.tol and np.percentile(diff, 99) <= 18.0
+
+    @staticmethod
+    def _slot_colors(img, origin, slots):
+        # Validate local changes even when the global view is nearly identical.
+        boxes = np.array([s["box"] for s in slots], dtype=np.int32)
+        x, y, x1, y1 = boxes.T
+        offsets = np.arange(1, 8, dtype=np.int32)
+        xs = (x - origin[0])[:, None] + (x1 - x)[:, None] * offsets // 8
+        ys = (y - origin[1])[:, None] + (y1 - y)[:, None] * offsets // 8
+        return img[ys[:, :, None], xs[:, None, :]].astype(np.int16)
+
     def lookup_slots(self, img, origin: tuple[int, int], layout: ShopLayout) -> tuple[np.ndarray | None, list[dict] | None]:
         fp = self._fingerprint(img, layout)
         if fp is None:
             return None, None
-        meta = (img.shape[1], img.shape[0], origin)
-        for i, (m, saved_fp, slots) in enumerate(self._views):
-            if m == meta:
-                diff = np.abs(saved_fp - fp)
-                if float(np.mean(diff)) <= self.tol and float(np.percentile(diff, 99)) <= 18.0:
-                    self._views.append(self._views.pop(i))
-                    self.hits += 1
-                    return fp, [dict(s) for s in slots]
+        meta = (img.shape[1], img.shape[0], origin, layout)
+        for i, (m, saved_fp, slots, colors) in enumerate(self._views):
+            if m == meta and self._same_view(saved_fp, fp):
+                delta = np.abs(colors - self._slot_colors(img, origin, slots))
+                if delta.mean(axis=(1, 2, 3)).max() >= 18:
+                    continue
+                self._views.append(self._views.pop(i))
+                self.hits += 1
+                return fp, [dict(s) for s in slots]
         self.misses += 1
         return fp, None
 
-    def store_slots(self, img, origin: tuple[int, int], fp: np.ndarray | None, slots: list[dict]) -> None:
+    def store_slots(self, img, origin: tuple[int, int], fp: np.ndarray | None, slots: list[dict],
+                    layout: ShopLayout = DEFAULT_LAYOUT) -> None:
         if fp is None or not slots:
             return
-        meta = (img.shape[1], img.shape[0], origin)
-        self._views.append((meta, fp, [dict(s) for s in slots]))
+        meta = (img.shape[1], img.shape[0], origin, layout)
+        self._views.append((meta, fp, [dict(s) for s in slots], self._slot_colors(img, origin, slots)))
         if len(self._views) > self.max_views:
             self._views.pop(0)
 
@@ -1171,17 +1262,16 @@ def read_shop(
     t0 = time.perf_counter()
     if img is None or getattr(img, "size", 0) == 0 or not len(bank):
         return {"open": False, "quality": "closed", "slots": [], "owned_items": []}
+    if layout is DEFAULT_LAYOUT:
+        eff_layout = (view_cache.locate(img) if view_cache is not None
+                      else shift_layout(layout, *detect_shop_offset(img)))
+    else:
+        eff_layout = layout
     if not is_shop_open(img, anchor_reader, layout):
-        # 若玩家把商店拖离了默认位置，尝试用金边动态定位后再校验一次顶栏
-        dx_ref, dy_ref = detect_shop_offset(img) if layout is DEFAULT_LAYOUT else (0.0, 0.0)
-        eff_layout = shift_layout(layout, dx_ref, dy_ref) if (dx_ref or dy_ref) else layout
         if eff_layout is layout or not is_shop_open(img, anchor_reader, eff_layout):
             if view_cache is not None:
                 view_cache.clear_live()
             return {"open": False, "quality": "closed", "slots": [], "owned_items": []}
-    else:
-        dx_ref, dy_ref = detect_shop_offset(img) if layout is DEFAULT_LAYOUT else (0.0, 0.0)
-        eff_layout = shift_layout(layout, dx_ref, dy_ref) if (dx_ref or dy_ref) else layout
     t_gate = time.perf_counter()
 
     h, w = img.shape[:2]
@@ -1195,6 +1285,12 @@ def read_shop(
         crops = [_crop(img, rel, anchor=anchor) for rel in boxes]
         if memo is not None:
             matches = [memo((prefix, idx), c, bank.classify, lambda m: m.sure) for idx, c in enumerate(crops)]
+        elif view_cache is not None:
+            try:
+                matches = view_cache.classify_cells(prefix, crops, bank)
+            except (KeyError, ValueError, TypeError, cv2.error):
+                log.debug("Cell cache unavailable, retrying complete batch", exc_info=True)
+                matches = bank.classify_batch(crops)
         else:
             matches = bank.classify_batch(crops)
         found: list[dict] = []
@@ -1214,6 +1310,7 @@ def read_shop(
     t_grid_ms = 0.0
     t_cls_ms = 0.0
     if view_cache is not None:
+        view_cache.prepare(bank, eff_layout)
         view_fp, slots = view_cache.lookup_slots(img, origin, eff_layout)
     if slots is None:
         slots = []
@@ -1244,7 +1341,7 @@ def read_shop(
                 slots = _scan_boxes(eff_layout.grid_boxes, "shop_grid", anchor="center")
                 t_cls_ms += (time.perf_counter() - tc0) * 1000.0
         if view_cache is not None and slots and (anchor_reader is not None or len(slots) >= min_slots_without_anchor):
-            view_cache.store_slots(img, origin, view_fp, slots)
+            view_cache.store_slots(img, origin, view_fp, slots, eff_layout)
     else:
         # 命中缓存时也快速识别是否处于「推荐」页
         if eff_layout.recommended_boxes and any(((s["box"][2] - s["box"][0]) / max(0.25, ui_scale(w, h))) >= 60 for s in slots):
@@ -1329,6 +1426,9 @@ def read_shop(
         "category_boxes": cat_px,
         "all_items_tab_box": all_tab_px,
         "anchor_px": _pixel_box(eff_layout.anchor_box, w, h, origin, anchor="center"),
+        "grid_px": _pixel_box((eff_layout.anchor_box[0], eff_layout.anchor_box[3],
+                               eff_layout.grid_region[2], eff_layout.grid_region[3]), w, h, origin)
+        if eff_layout.grid_region else None,
         "hud_scale": round(active_hud_scale, 2),
         "timing_ms": {
             "gate": round((t_gate - t0) * 1000.0, 2),
